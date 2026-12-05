@@ -1,7 +1,6 @@
 package com.tablemaster25.app.data.remote
 
 import android.content.Context
-import android.content.SharedPreferences
 import com.tablemaster25.app.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,17 +38,28 @@ private data class TimedCacheEntry<T>(
 )
 
 class SupabaseClient(
-    context: Context,
+    private val sessionStore: KeyValueStore,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .build(),
-    val usageTracker: BackendUsageTracker = BackendUsageTracker(context)
+    val usageTracker: BackendUsageTracker
 ) : GameBackendPort {
 
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences("secure_session_prefs", Context.MODE_PRIVATE)
+    constructor(
+        context: Context,
+        httpClient: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .build(),
+        usageTracker: BackendUsageTracker = BackendUsageTracker(context)
+    ) : this(
+        sessionStore = SharedPreferencesKeyValueStore(context, "secure_session_prefs"),
+        httpClient = httpClient,
+        usageTracker = usageTracker
+    )
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -94,22 +104,20 @@ class SupabaseClient(
     override val isConfigured: Boolean
         get() = activeUrl.startsWith("http") && activeAnonKey.isNotBlank()
 
-    fun getAccessToken(): String = prefs.getString("access_token", "").orEmpty()
-    override fun getUserId(): String = prefs.getString("user_id", "").orEmpty()
-    override fun getUserEmail(): String = prefs.getString("user_email", "").orEmpty()
+    fun getAccessToken(): String = sessionStore.getString("access_token", "")
+    override fun getUserId(): String = sessionStore.getString("user_id", "")
+    override fun getUserEmail(): String = sessionStore.getString("user_email", "")
     override fun isSignedIn(): Boolean = getAccessToken().isNotBlank() && getUserId().isNotBlank()
 
     private fun saveSession(session: SupabaseSession) {
-        prefs.edit()
-            .putString("access_token", session.accessToken)
-            .putString("refresh_token", session.refreshToken)
-            .putString("user_id", session.user?.id.orEmpty())
-            .putString("user_email", session.user?.email.orEmpty())
-            .apply()
+        sessionStore.putString("access_token", session.accessToken)
+        sessionStore.putString("refresh_token", session.refreshToken)
+        sessionStore.putString("user_id", session.user?.id.orEmpty())
+        sessionStore.putString("user_email", session.user?.email.orEmpty())
     }
 
     override fun clearSession() {
-        prefs.edit().clear().apply()
+        sessionStore.clear()
         leaderboardCache.clear()
         tournamentCache = null
         friendRequestCache = null

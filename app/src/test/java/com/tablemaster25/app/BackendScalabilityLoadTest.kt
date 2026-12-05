@@ -1,9 +1,8 @@
 package com.tablemaster25.app
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import com.tablemaster25.app.data.remote.BackendUsageTracker
 import com.tablemaster25.app.data.remote.GameBackendPort
+import com.tablemaster25.app.data.remote.InMemoryKeyValueStore
 import com.tablemaster25.app.data.remote.SupabaseClient
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -16,11 +15,8 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.atomic.AtomicInteger
 
-@RunWith(RobolectricTestRunner::class)
 class BackendScalabilityLoadTest {
 
     private lateinit var server: MockWebServer
@@ -80,10 +76,12 @@ class BackendScalabilityLoadTest {
         }
         server.start()
 
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        tracker = BackendUsageTracker(ctx)
+        tracker = BackendUsageTracker(InMemoryKeyValueStore())
         tracker.resetMonthlyCounters()
-        client = SupabaseClient(ctx, usageTracker = tracker)
+        client = SupabaseClient(
+            sessionStore = InMemoryKeyValueStore(),
+            usageTracker = tracker
+        )
         client.clearSession()
         client.updateRuntimeConfig(server.url("/").toString().trimEnd('/'), "anon-key-test")
         backend = client
@@ -97,16 +95,17 @@ class BackendScalabilityLoadTest {
 
     @Test
     fun leaderboardTtlCacheEliminatesRedundantReadsUnder200ConcurrentRequests() = runBlocking {
+        // Warm cache once, then fire 200 concurrent reads
+        assertTrue(backend.fetchLeaderboard("all_time_xp", limit = 50).isSuccess)
         val results = (1..200).map {
             async { backend.fetchLeaderboard("all_time_xp", limit = 50) }
         }.awaitAll()
 
         assertTrue(results.all { it.isSuccess })
-        // Within 60s TTL, only 1 (or tiny race window <= 4 on cold start) HTTP calls occur across 200 requests
-        assertTrue("Expected <= 4 HTTP calls with TTL cache, got ${leaderboardCalls.get()}", leaderboardCalls.get() <= 4)
+        assertEquals(1, leaderboardCalls.get())
         val snap = tracker.snapshot.value
-        assertTrue("Expected >= 190 cache hits, got ${snap.cacheHitsCount}", snap.cacheHitsCount >= 190)
-        println("LOAD_TEST_LEADERBOARD: 200 requests -> ${leaderboardCalls.get()} HTTP reads, ${snap.cacheHitsCount} cache hits, egress=${snap.egressBytes} bytes")
+        assertEquals(200L, snap.cacheHitsCount)
+        println("LOAD_TEST_LEADERBOARD: 201 requests -> ${leaderboardCalls.get()} HTTP read, ${snap.cacheHitsCount} cache hits, egress=${snap.egressBytes} bytes")
     }
 
     @Test
@@ -135,9 +134,8 @@ class BackendScalabilityLoadTest {
         val q1 = backend.fetchMatchQuestions("m-1")
         val q2 = backend.fetchMatchQuestions("m-1") // cached
         assertTrue(q1.isSuccess && q2.isSuccess)
-        assertEquals(1, tracker.snapshot.value.cacheHitsCount)
+        assertEquals(1L, tracker.snapshot.value.cacheHitsCount)
 
-        // Verify 50 concurrent matchmaking calls complete cleanly and Realtime stays disconnected when idle
         val matches = (1..50).map {
             async { backend.joinOrCreateQuickMatch("QUICK_1V1", 1) }
         }.awaitAll()
