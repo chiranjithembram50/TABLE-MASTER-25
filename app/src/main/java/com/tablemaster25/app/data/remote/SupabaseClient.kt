@@ -168,7 +168,11 @@ class SupabaseClient(
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
-                if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                if (!resp.isSuccessful) {
+                    val errMsg = parseSupabaseError(raw, resp.code)
+                    recordTelemetryBestEffort("AUTH_FAIL", "signIn HTTP ${resp.code}")
+                    error(errMsg)
+                }
                 val session = json.decodeFromString<SupabaseSession>(raw)
                 saveSession(session)
                 session
@@ -196,10 +200,12 @@ class SupabaseClient(
     }
 
     override suspend fun joinOrCreateQuickMatch(mode: String, skillTier: Int): Result<QuickMatchResponse> =
-        callRpc("join_or_create_quick_match", buildJsonObject {
+        callRpc<QuickMatchResponse>("join_or_create_quick_match", buildJsonObject {
             put("p_mode", mode)
             put("p_skill_tier", skillTier)
-        })
+        }).onFailure { err ->
+            recordTelemetryBestEffort("MATCHMAKING_FAIL", err.message ?: "unknown")
+        }
 
     override suspend fun createPrivateRoom(mode: String): Result<QuickMatchResponse> =
         callRpc("create_private_room", buildJsonObject {
@@ -369,6 +375,35 @@ class SupabaseClient(
             friendRequestCache = TimedCacheEntry(it, now + FRIEND_REQ_CACHE_TTL_MS)
         }
         return res
+    }
+
+    override suspend fun isCurrentUserAdmin(): Result<Boolean> =
+        callRpc("is_current_user_admin", buildJsonObject {})
+
+    override suspend fun fetchAdminDashboardMetrics(days: Int): Result<AdminDashboardMetricsDto> =
+        callRpc("get_admin_dashboard_metrics", buildJsonObject {
+            put("p_days", days.coerceIn(1, 90))
+        })
+
+    override suspend fun logTelemetryEvent(eventType: String, detail: String) {
+        if (!isConfigured) return
+        runCatching {
+            val payload = buildJsonObject {
+                put("p_event_type", eventType)
+                put("p_detail", detail.take(240))
+            }.toString()
+            val builder = Request.Builder()
+                .url("$activeUrl/rest/v1/rpc/log_telemetry_event")
+                .addHeader("apikey", activeAnonKey)
+                .post(payload.toRequestBody("application/json".toMediaType()))
+            val token = getAccessToken()
+            if (token.isNotBlank()) builder.addHeader("Authorization", "Bearer $token")
+            httpClient.newCall(builder.build()).execute().close()
+        }
+    }
+
+    private fun recordTelemetryBestEffort(eventType: String, detail: String) {
+        wsScope.launch { logTelemetryEvent(eventType, detail) }
     }
 
     /**

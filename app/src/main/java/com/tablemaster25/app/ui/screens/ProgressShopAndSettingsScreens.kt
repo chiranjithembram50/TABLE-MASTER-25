@@ -241,6 +241,7 @@ fun AchievementsShopScreen(
 fun ProfileSettingsScreen(
     state: MainUiState,
     vm: AppViewModel,
+    onOpenAdminMonitor: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -460,6 +461,12 @@ fun ProfileSettingsScreen(
                             OutlinedButton(onClick = { usageTracker?.resetMonthlyCounters() }, modifier = Modifier.weight(1f)) {
                                 Text("Reset Counters")
                             }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAdminMonitor,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Open Admin Backend Monitor (15 Metrics)")
                         }
                     }
                 }

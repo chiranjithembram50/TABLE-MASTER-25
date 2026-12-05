@@ -1,0 +1,368 @@
+package com.tablemaster25.app.ui.screens
+
+import android.content.Intent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tablemaster25.app.data.remote.AdminDailySeriesPoint
+import com.tablemaster25.app.data.remote.AdminDashboardMetricsDto
+import com.tablemaster25.app.data.remote.BackendUsageSnapshot
+import com.tablemaster25.app.data.remote.SupabaseClient
+import com.tablemaster25.app.ui.AppViewModel
+import com.tablemaster25.app.ui.MainUiState
+import com.tablemaster25.app.ui.components.GameTopBar
+import com.tablemaster25.app.ui.components.MathyBanner
+import com.tablemaster25.app.ui.components.MathyMood
+import kotlinx.coroutines.launch
+import java.time.Instant
+
+@Composable
+fun AdminMonitoringScreen(
+    state: MainUiState,
+    vm: AppViewModel,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val backend = vm.repo.backend
+    val usageTracker = (backend as? SupabaseClient)?.usageTracker
+    val clientUsage by (usageTracker?.snapshot ?: kotlinx.coroutines.flow.MutableStateFlow(BackendUsageSnapshot())).collectAsState()
+    val rtActive by backend.isRealtimeConnected.collectAsState()
+
+    var selectedDays by remember { mutableIntStateOf(30) }
+    var isAdmin by remember { mutableStateOf<Boolean?>(null) }
+    var serverMetrics by remember { mutableStateOf<AdminDashboardMetricsDto?>(null) }
+    var backendStatus by remember { mutableStateOf("CHECKING") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var lastSyncLabel by remember { mutableStateOf("Not yet synced") }
+    var loading by remember { mutableStateOf(false) }
+
+    fun refreshAll() {
+        scope.launch {
+            loading = true
+            errorMessage = null
+            if (!backend.isConfigured || !backend.isSignedIn()) {
+                backendStatus = "OFFLINE / NOT CONFIGURED"
+                isAdmin = false
+                serverMetrics = null
+                lastSyncLabel = Instant.now().toString()
+                loading = false
+                return@launch
+            }
+            val adminCheck = backend.isCurrentUserAdmin()
+            if (adminCheck.getOrDefault(false)) {
+                isAdmin = true
+                backend.fetchAdminDashboardMetrics(selectedDays)
+                    .onSuccess { dto ->
+                        serverMetrics = dto
+                        val dbMb = (dto.databaseStorageBytes ?: 0L) / (1024.0 * 1024.0)
+                        val peak = dto.peakSimultaneousConnections ?: 0
+                        backendStatus = when {
+                            dbMb >= 400.0 || peak >= 160 || clientUsage.warningMessage != null -> "WARNING (NEAR FREE LIMIT)"
+                            else -> "HEALTHY"
+                        }
+                        lastSyncLabel = dto.syncedAt.ifBlank { Instant.now().toString() }
+                    }
+                    .onFailure { err ->
+                        backendStatus = "ERROR"
+                        errorMessage = err.message ?: "Failed to load admin metrics"
+                    }
+            } else {
+                isAdmin = false
+                serverMetrics = null
+                backendStatus = "FORBIDDEN (ADMIN ROLE REQUIRED)"
+                errorMessage = adminCheck.exceptionOrNull()?.message
+                    ?: "Signed-in user does not have 'admin' role in public.users."
+            }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(selectedDays) { refreshAll() }
+
+    val cacheDenom = clientUsage.cacheHitsCount + clientUsage.apiCallsCount
+    val cacheHitPercent = if (cacheDenom == 0L) "Unavailable (0 requests)" else "${(clientUsage.cacheHitsCount * 100 / cacheDenom)}%"
+    val deviceEgressMb = clientUsage.egressBytes / (1024.0 * 1024.0)
+
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        GameTopBar(
+            title = "Admin Backend Monitor",
+            onBack = onBack,
+            trailing = {
+                IconButton(onClick = { refreshAll() }) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Live Refresh")
+                }
+                IconButton(onClick = {
+                    val report = buildExportReport(
+                        backendStatus = backendStatus,
+                        selectedDays = selectedDays,
+                        lastSync = lastSyncLabel,
+                        server = serverMetrics,
+                        client = clientUsage,
+                        cacheHitPercent = cacheHitPercent
+                    )
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "TABLE MASTER 25 Admin Backend Report")
+                        putExtra(Intent.EXTRA_TEXT, report)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Export Admin Report"))
+                }) {
+                    Icon(Icons.Default.Share, contentDescription = "Export Report")
+                }
+            }
+        )
+
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Backend Status & Last Sync Banner
+            item {
+                val statusColor = when {
+                    backendStatus.startsWith("HEALTHY") -> Color(0xFF06D6A0)
+                    backendStatus.startsWith("WARNING") -> Color(0xFFFF9F1C)
+                    else -> Color(0xFFFF6B6B)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(statusColor.copy(alpha = 0.14f))
+                        .border(1.dp, statusColor.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("Backend Status: $backendStatus", fontWeight = FontWeight.ExtraBold, color = statusColor, fontSize = 15.sp)
+                    Text("Last Sync: $lastSyncLabel", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                    errorMessage?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFF6B6B)) }
+                }
+            }
+
+            if (isAdmin != true) {
+                item {
+                    MathyBanner(
+                        message = "Admin metrics require connecting Supabase, running migration 005_admin_monitoring.sql, and signing in with an account promoted to role = 'admin'. Unavailable provider metrics are marked honestly below.",
+                        mood = MathyMood.THINKING,
+                        skinId = state.profile.robotSkinId
+                    )
+                }
+            }
+
+            // Date Filters
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(1 to "Today (1d)", 7 to "7 Days", 30 to "30 Days").forEach { (days, label) ->
+                        FilterChip(
+                            selected = selectedDays == days,
+                            onClick = { selectedDays = days },
+                            label = { Text(label) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Warning Indicators & Free-Plan Limit Gauges
+            item {
+                Card(shape = RoundedCornerShape(20.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFFD166), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Supabase Free-Plan Limit Monitor", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        }
+                        val dbBytes = serverMetrics?.databaseStorageBytes
+                        val dbMbText = if (dbBytes != null) "${"%.2f".format(dbBytes / (1024.0 * 1024.0))} / 500 MB" else "Unavailable (offline / not admin)"
+                        val dbFrac = if (dbBytes != null) (dbBytes / (500.0 * 1024.0 * 1024.0)).toFloat().coerceIn(0f, 1f) else 0f
+                        FreePlanBar("Database Storage (500 MB limit)", dbMbText, dbFrac)
+
+                        val peakConn = serverMetrics?.peakSimultaneousConnections
+                        val peakText = if (peakConn != null) "$peakConn / 200 concurrent" else "Unavailable (offline / not admin)"
+                        val peakFrac = if (peakConn != null) (peakConn / 200f).coerceIn(0f, 1f) else 0f
+                        FreePlanBar("Peak Simultaneous Connections (200 limit)", peakText, peakFrac)
+
+                        val mau = serverMetrics?.monthlyActiveUsers
+                        val mauText = if (mau != null) "$mau / 50,000 MAU" else "Unavailable (offline / not admin)"
+                        val mauFrac = if (mau != null) (mau / 50_000f).coerceIn(0f, 1f) else 0f
+                        FreePlanBar("Monthly Active Users (50k limit)", mauText, mauFrac)
+
+                        FreePlanBar(
+                            "This Device Egress vs 5 GB Monthly Plan",
+                            "${"%.3f".format(deviceEgressMb)} MB (Project total: Unavailable via SQL)",
+                            (deviceEgressMb / 5120.0).toFloat().coerceIn(0f, 1f)
+                        )
+                    }
+                }
+            }
+
+            // Usage Charts (Canvas DAU & Matches bar chart)
+            item {
+                Card(shape = RoundedCornerShape(20.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Usage Chart (DAU & Matches — Last $selectedDays d)", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        val series = serverMetrics?.dailySeries.orEmpty()
+                        if (series.isEmpty()) {
+                            Text(
+                                "Usage time-series unavailable (connect Supabase as admin to inspect historical daily DAU & match counts).",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            AdminUsageBarChart(series)
+                        }
+                    }
+                }
+            }
+
+            // All 15 Required Admin Metrics
+            item {
+                Text("All Backend & Provider Metrics (15 Indicators)", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+            }
+
+            val rows = listOf(
+                "1. Total Registered Users" to (serverMetrics?.totalRegisteredUsers?.toString() ?: "Unavailable"),
+                "2. Daily Active Users (DAU)" to (serverMetrics?.dailyActiveUsers?.toString() ?: "Unavailable"),
+                "3. Monthly Active Users (MAU)" to (serverMetrics?.monthlyActiveUsers?.toString() ?: "Unavailable"),
+                "4. Currently Online Users" to (serverMetrics?.currentlyOnlineUsers?.toString() ?: "Unavailable"),
+                "5. Active Multiplayer Matches" to (serverMetrics?.activeMultiplayerMatches?.toString() ?: "Unavailable"),
+                "6. Peak Simultaneous Connections" to (serverMetrics?.peakSimultaneousConnections?.toString() ?: "Unavailable"),
+                "7. Database Storage Usage" to (serverMetrics?.databaseStorageBytes?.let { "${"%.2f".format(it / (1024.0 * 1024.0))} MB" } ?: "Unavailable"),
+                "8. Monthly Bandwidth Usage" to "Project: Unavailable via SQL | This Device: ${"%.3f".format(deviceEgressMb)} MB",
+                "9. Realtime Message Usage" to "Project: Unavailable via SQL | This Device: ${clientUsage.realtimeMessagesCount} msgs (WS: ${if (rtActive) "ON" else "IDLE"})",
+                "10. API Request Count" to "Project: Unavailable via SQL | This Device: ${clientUsage.apiCallsCount} calls",
+                "11. Cache Hit Percentage" to "This Device: $cacheHitPercent (${clientUsage.cacheHitsCount} hits)",
+                "12. Failed Matchmaking Requests" to (serverMetrics?.failedMatchmakingRequests?.toString() ?: "Unavailable"),
+                "13. Authentication Failures" to (serverMetrics?.authenticationFailures?.let { "$it (client telemetry; GoTrue logs on Dashboard)" } ?: "Unavailable"),
+                "14. Database Errors / Rate Limits" to (serverMetrics?.databaseErrors?.toString() ?: "Unavailable"),
+                "15. Current Backend Status" to backendStatus
+            )
+
+            items(rows.size) { i ->
+                val (label, value) = rows[i]
+                val isUnavailable = value.startsWith("Unavailable")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(0.52f))
+                    Text(
+                        text = value,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isUnavailable) Color(0xFFFF9F1C) else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(0.48f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FreePlanBar(title: String, subtitle: String, progress: Float) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
+            color = if (progress >= 0.8f) Color(0xFFFF6B6B) else Color(0xFF06D6A0)
+        )
+    }
+}
+
+@Composable
+private fun AdminUsageBarChart(series: List<AdminDailySeriesPoint>) {
+    val maxVal = (series.maxOfOrNull { maxOf(it.dau, it.matches) } ?: 1).coerceAtLeast(1)
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(140.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF0E1633))
+            .padding(12.dp)
+    ) {
+        val count = series.size.coerceAtLeast(1)
+        val groupW = size.width / count
+        val barW = (groupW * 0.34f).coerceAtLeast(4f)
+        series.forEachIndexed { idx, pt ->
+            val x = idx * groupW + groupW * 0.14f
+            val dauH = (pt.dau.toFloat() / maxVal) * size.height
+            val matchH = (pt.matches.toFloat() / maxVal) * size.height
+            drawRect(
+                color = Color(0xFF4CC9F0),
+                topLeft = Offset(x, size.height - dauH),
+                size = Size(barW, dauH)
+            )
+            drawRect(
+                color = Color(0xFF06D6A0),
+                topLeft = Offset(x + barW + 3f, size.height - matchH),
+                size = Size(barW, matchH)
+            )
+        }
+    }
+    Text("Cyan: DAU • Emerald: Active/Started Matches", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+private fun buildExportReport(
+    backendStatus: String,
+    selectedDays: Int,
+    lastSync: String,
+    server: AdminDashboardMetricsDto?,
+    client: BackendUsageSnapshot,
+    cacheHitPercent: String
+): String {
+    val egressMb = "%.3f".format(client.egressBytes / (1024.0 * 1024.0))
+    return buildString {
+        appendLine("# TABLE MASTER 25 — Admin Backend Monitoring Report")
+        appendLine("Window: Last $selectedDays day(s)")
+        appendLine("Status: $backendStatus")
+        appendLine("Last Sync: $lastSync")
+        appendLine()
+        appendLine("## Server Metrics (Supabase PostgreSQL)")
+        appendLine("- Total Registered Users: ${server?.totalRegisteredUsers ?: "Unavailable"}")
+        appendLine("- Daily Active Users: ${server?.dailyActiveUsers ?: "Unavailable"}")
+        appendLine("- Monthly Active Users: ${server?.monthlyActiveUsers ?: "Unavailable"}")
+        appendLine("- Currently Online Users: ${server?.currentlyOnlineUsers ?: "Unavailable"}")
+        appendLine("- Active Multiplayer Matches: ${server?.activeMultiplayerMatches ?: "Unavailable"}")
+        appendLine("- Peak Simultaneous Connections: ${server?.peakSimultaneousConnections ?: "Unavailable"}")
+        appendLine("- Database Storage Bytes: ${server?.databaseStorageBytes ?: "Unavailable"}")
+        appendLine("- Failed Matchmaking Requests: ${server?.failedMatchmakingRequests ?: "Unavailable"}")
+        appendLine("- Authentication Failures: ${server?.authenticationFailures ?: "Unavailable"}")
+        appendLine("- Database Errors: ${server?.databaseErrors ?: "Unavailable"}")
+        appendLine()
+        appendLine("## Client Device Telemetry (${client.monthKey})")
+        appendLine("- Device Egress: $egressMb MB (Project-wide total: Unavailable via SQL)")
+        appendLine("- API Request Count: ${client.apiCallsCount}")
+        appendLine("- Cache Hit Percentage: $cacheHitPercent (${client.cacheHitsCount} hits)")
+        appendLine("- Realtime Messages: ${client.realtimeMessagesCount}")
+    }
+}
