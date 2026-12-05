@@ -412,8 +412,8 @@ fun ProfileSettingsScreen(
                             Text("Admin Portal", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
                             Text(
                                 "Your administrator role was verified by the Supabase backend " +
-                                    "(public.users.role = 'admin'). Admin Dashboard & Admin Settings — including the " +
-                                    "Backend Usage & Free-Plan Monitor — are available there.",
+                                    "(public.users.role = 'admin'). Admin Dashboard & Admin Settings — including " +
+                                    "backend usage and free-plan monitoring — are available there.",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -96,8 +96,28 @@ jobs:
           exit 1
 
       - name: Print Unit & Load Test Metrics
+        shell: bash
         run: |
           grep -h -E "testsuite |LOAD_TEST_" app/build/test-results/testDebugUnitTest/*.xml || true
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total = failed = skipped = 0
+          per_class = []
+          for path in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')):
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception:
+                  continue
+              t = int(root.get('tests', 0))
+              f = int(root.get('failures', 0)) + int(root.get('errors', 0))
+              s = int(root.get('skipped', 0))
+              total += t
+              failed += f
+              skipped += s
+              per_class.append('%s=%d/%d' % (root.get('name', path), t - f - s, t))
+          print('::notice::UNIT TESTS total=%d passed=%d failed=%d skipped=%d :: %s'
+                % (total, total - failed - skipped, failed, skipped, ', '.join(per_class)))
+          PY
 
       - name: Build Debug APK
         shell: bash
