@@ -47,6 +47,10 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: ./gradlew testDebugUnitTest --stacktrace --console=plain
 
+      - name: Print Unit & Load Test Metrics
+        run: |
+          grep -h -E "testsuite |LOAD_TEST_" app/build/test-results/testDebugUnitTest/*.xml || true
+
       - name: Build Debug APK
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

@@ -8,12 +8,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -26,7 +30,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+private data class TimedCacheEntry<T>(
+    val value: T,
+    val expiresAtMillis: Long
+)
 
 class SupabaseClient(
     context: Context,
@@ -34,8 +44,10 @@ class SupabaseClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
-) {
+        .build(),
+    val usageTracker: BackendUsageTracker = BackendUsageTracker(context)
+) : GameBackendPort {
+
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("secure_session_prefs", Context.MODE_PRIVATE)
 
@@ -50,12 +62,25 @@ class SupabaseClient(
 
     private var webSocket: WebSocket? = null
     private var heartbeatJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var activeRoomId: String? = null
+    private var reconnectAttempt = 0
     private val wsScope = CoroutineScope(Dispatchers.IO)
 
     private val _realtimeEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
-    val realtimeEvents: SharedFlow<String> = _realtimeEvents.asSharedFlow()
+    override val realtimeEvents: SharedFlow<String> = _realtimeEvents.asSharedFlow()
 
-    fun updateRuntimeConfig(url: String, anonKey: String) {
+    private val _isRealtimeConnected = MutableStateFlow(false)
+    override val isRealtimeConnected: StateFlow<Boolean> = _isRealtimeConnected.asStateFlow()
+
+    // In-memory TTL caches to eliminate redundant Supabase Free Plan REST reads
+    private val leaderboardCache = ConcurrentHashMap<String, TimedCacheEntry<List<LeaderboardEntryDto>>>()
+    private var tournamentCache: TimedCacheEntry<List<TournamentDto>>? = null
+    private var friendRequestCache: TimedCacheEntry<List<FriendRequestDto>>? = null
+    private val matchQuestionCache = ConcurrentHashMap<String, List<MatchQuestionDto>>()
+    private val submittedAnswerKeys = ConcurrentHashMap.newKeySet<String>()
+
+    override fun updateRuntimeConfig(url: String, anonKey: String) {
         customUrl = url.trim().trimEnd('/')
         customAnonKey = anonKey.trim()
     }
@@ -66,13 +91,13 @@ class SupabaseClient(
     val activeAnonKey: String
         get() = customAnonKey.ifBlank { BuildConfig.SUPABASE_ANON_KEY.trim() }
 
-    val isConfigured: Boolean
+    override val isConfigured: Boolean
         get() = activeUrl.startsWith("http") && activeAnonKey.isNotBlank()
 
     fun getAccessToken(): String = prefs.getString("access_token", "").orEmpty()
-    fun getUserId(): String = prefs.getString("user_id", "").orEmpty()
-    fun getUserEmail(): String = prefs.getString("user_email", "").orEmpty()
-    fun isSignedIn(): Boolean = getAccessToken().isNotBlank() && getUserId().isNotBlank()
+    override fun getUserId(): String = prefs.getString("user_id", "").orEmpty()
+    override fun getUserEmail(): String = prefs.getString("user_email", "").orEmpty()
+    override fun isSignedIn(): Boolean = getAccessToken().isNotBlank() && getUserId().isNotBlank()
 
     private fun saveSession(session: SupabaseSession) {
         prefs.edit()
@@ -83,12 +108,17 @@ class SupabaseClient(
             .apply()
     }
 
-    fun clearSession() {
+    override fun clearSession() {
         prefs.edit().clear().apply()
+        leaderboardCache.clear()
+        tournamentCache = null
+        friendRequestCache = null
+        matchQuestionCache.clear()
+        submittedAnswerKeys.clear()
         disconnectRealtime()
     }
 
-    suspend fun signUp(email: String, password: String): Result<SupabaseSession> = withContext(Dispatchers.IO) {
+    override suspend fun signUp(email: String, password: String): Result<SupabaseSession> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase backend is not configured."))
         runCatching {
             val body = buildJsonObject {
@@ -104,6 +134,7 @@ class SupabaseClient(
 
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
                 if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
                 val session = json.decodeFromString<SupabaseSession>(raw)
                 if (session.accessToken.isNotBlank()) saveSession(session)
@@ -112,7 +143,7 @@ class SupabaseClient(
         }
     }
 
-    suspend fun signIn(email: String, password: String): Result<SupabaseSession> = withContext(Dispatchers.IO) {
+    override suspend fun signIn(email: String, password: String): Result<SupabaseSession> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase backend is not configured."))
         runCatching {
             val body = buildJsonObject {
@@ -128,6 +159,7 @@ class SupabaseClient(
 
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
                 if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
                 val session = json.decodeFromString<SupabaseSession>(raw)
                 saveSession(session)
@@ -136,7 +168,7 @@ class SupabaseClient(
         }
     }
 
-    suspend fun recoverPassword(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun recoverPassword(email: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase backend is not configured."))
         runCatching {
             val body = buildJsonObject { put("email", email.trim()) }
@@ -148,106 +180,203 @@ class SupabaseClient(
                 .post(body)
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error(parseSupabaseError(resp.body?.string().orEmpty(), resp.code))
+                val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
+                if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
             }
         }
     }
 
-    suspend fun joinOrCreateQuickMatch(mode: String, skillTier: Int): Result<QuickMatchResponse> =
+    override suspend fun joinOrCreateQuickMatch(mode: String, skillTier: Int): Result<QuickMatchResponse> =
         callRpc("join_or_create_quick_match", buildJsonObject {
             put("p_mode", mode)
             put("p_skill_tier", skillTier)
         })
 
-    suspend fun submitMatchAnswer(
+    override suspend fun createPrivateRoom(mode: String): Result<QuickMatchResponse> =
+        callRpc("create_private_room", buildJsonObject {
+            put("p_mode", mode)
+        })
+
+    override suspend fun joinRoomByCode(roomCode: String): Result<QuickMatchResponse> =
+        callRpc("join_room_by_code", buildJsonObject {
+            put("p_room_code", roomCode.trim().uppercase())
+        })
+
+    override suspend fun submitMatchAnswer(
         matchId: String,
         questionIndex: Int,
         submittedAnswer: Int,
         responseTimeMs: Long
-    ): Result<SubmitAnswerResponse> = callRpc("submit_match_answer", buildJsonObject {
-        put("p_match_id", matchId)
-        put("p_question_index", questionIndex)
-        put("p_submitted_answer", submittedAnswer)
-        put("p_response_time_ms", responseTimeMs)
-    })
-
-    suspend fun fetchMatchQuestions(matchId: String): Result<List<MatchQuestionDto>> =
-        getRestList("/rest/v1/match_questions?match_id=eq.$matchId&order=question_index.asc")
-
-    suspend fun fetchRoomPlayers(roomId: String): Result<List<RoomPlayerDto>> =
-        getRestList("/rest/v1/multiplayer_players?room_id=eq.$roomId&order=score.desc")
-
-    suspend fun fetchLeaderboard(orderColumn: String = "all_time_xp", limit: Int = 50): Result<List<LeaderboardEntryDto>> =
-        getRestList("/rest/v1/leaderboard?order=$orderColumn.desc&limit=$limit")
-
-    suspend fun fetchTournaments(): Result<List<TournamentDto>> =
-        getRestList("/rest/v1/tournament?order=starts_at.desc&limit=10")
-
-    suspend fun syncLeaderboardSnapshot(
-        displayName: String,
-        avatarId: String,
-        allTimeXp: Int,
-        accuracyPercent: Int,
-        highestStreak: Int
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isConfigured || !isSignedIn()) return@withContext Result.failure(IllegalStateException("Offline"))
-        runCatching {
-            val payload = buildJsonObject {
-                put("user_id", getUserId())
-                put("display_name", displayName)
-                put("avatar_id", avatarId)
-                put("daily_xp", allTimeXp)
-                put("weekly_xp", allTimeXp)
-                put("monthly_xp", allTimeXp)
-                put("all_time_xp", allTimeXp)
-                put("accuracy_percent", accuracyPercent)
-                put("highest_streak", highestStreak)
-            }
-            val req = Request.Builder()
-                .url("$activeUrl/rest/v1/leaderboard")
-                .addHeader("apikey", activeAnonKey)
-                .addHeader("Authorization", "Bearer ${getAccessToken()}")
-                .addHeader("Prefer", "resolution=merge-duplicates")
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Sync failed: ${resp.code}")
-            }
+    ): Result<SubmitAnswerResponse> {
+        val dedupKey = "$matchId:$questionIndex"
+        if (!submittedAnswerKeys.add(dedupKey)) {
+            return Result.failure(IllegalStateException("Duplicate submission prevented locally."))
         }
+        val res = callRpc<SubmitAnswerResponse>("submit_match_answer", buildJsonObject {
+            put("p_match_id", matchId)
+            put("p_question_index", questionIndex)
+            put("p_submitted_answer", submittedAnswer)
+            put("p_response_time_ms", responseTimeMs)
+        })
+        if (res.isFailure) {
+            submittedAnswerKeys.remove(dedupKey)
+        }
+        return res
     }
 
-    suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>> =
-        getRestList("/rest/v1/users?or=(player_code.ilike.*$query*,email.ilike.*$query*)&select=id,player_code,user_profiles(display_name,level,total_xp)&limit=15")
+    override suspend fun finalizeMatch(matchId: String): Result<FinalizeMatchResponse> =
+        callRpc("finalize_match", buildJsonObject {
+            put("p_match_id", matchId)
+        })
 
-    suspend fun sendFriendRequest(receiverId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun leaveRoom(roomId: String, permanent: Boolean): Result<Unit> =
+        callRpc<JsonObject>("leave_or_disconnect_room", buildJsonObject {
+            put("p_room_id", roomId)
+            put("p_permanent", permanent)
+        }).map { Unit }.also {
+            if (permanent) disconnectRealtime()
+        }
+
+    override suspend fun fetchMatchQuestions(matchId: String): Result<List<MatchQuestionDto>> {
+        matchQuestionCache[matchId]?.let { cached ->
+            usageTracker.recordCacheHit()
+            return Result.success(cached)
+        }
+        val res = callRpc<List<MatchQuestionDto>>("get_match_questions_safe", buildJsonObject {
+            put("p_match_id", matchId)
+        })
+        res.onSuccess { matchQuestionCache[matchId] = it }
+        return res
+    }
+
+    override suspend fun fetchRoomPlayers(roomId: String): Result<List<RoomPlayerDto>> =
+        getRestList("/rest/v1/multiplayer_players?room_id=eq.$roomId&select=id,room_id,user_id,display_name,score,correct_count,current_question_index,is_connected&order=score.desc")
+
+    override suspend fun fetchLeaderboard(
+        orderColumn: String,
+        limit: Int,
+        forceRefresh: Boolean
+    ): Result<List<LeaderboardEntryDto>> {
+        val cacheKey = "$orderColumn:$limit"
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = leaderboardCache[cacheKey]
+            if (cached != null && now < cached.expiresAtMillis) {
+                usageTracker.recordCacheHit()
+                return Result.success(cached.value)
+            }
+        }
+        val res = getRestList<LeaderboardEntryDto>("/rest/v1/leaderboard?order=$orderColumn.desc&limit=$limit")
+        res.onSuccess {
+            leaderboardCache[cacheKey] = TimedCacheEntry(it, now + LEADERBOARD_CACHE_TTL_MS)
+        }
+        return res
+    }
+
+    override suspend fun fetchFriendsLeaderboard(
+        limit: Int,
+        forceRefresh: Boolean
+    ): Result<List<LeaderboardEntryDto>> {
+        val cacheKey = "friends:$limit"
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = leaderboardCache[cacheKey]
+            if (cached != null && now < cached.expiresAtMillis) {
+                usageTracker.recordCacheHit()
+                return Result.success(cached.value)
+            }
+        }
+        val res = callRpc<List<LeaderboardEntryDto>>("get_friends_leaderboard", buildJsonObject {
+            put("p_limit", limit)
+        })
+        res.onSuccess {
+            leaderboardCache[cacheKey] = TimedCacheEntry(it, now + LEADERBOARD_CACHE_TTL_MS)
+        }
+        return res
+    }
+
+    override suspend fun fetchTournaments(forceRefresh: Boolean): Result<List<TournamentDto>> {
+        val now = System.currentTimeMillis()
+        val cached = tournamentCache
+        if (!forceRefresh && cached != null && now < cached.expiresAtMillis) {
+            usageTracker.recordCacheHit()
+            return Result.success(cached.value)
+        }
+        val res = getRestList<TournamentDto>("/rest/v1/tournament?order=starts_at.desc&limit=10")
+        res.onSuccess {
+            tournamentCache = TimedCacheEntry(it, now + TOURNAMENT_CACHE_TTL_MS)
+        }
+        return res
+    }
+
+    override suspend fun syncOfflineBatch(
+        deltaQuestions: Int,
+        deltaCorrect: Int,
+        accuracyPercent: Int,
+        longestStreak: Int
+    ): Result<OfflineSyncResponse> = callRpc("sync_offline_progress", buildJsonObject {
+        put("p_delta_questions", deltaQuestions)
+        put("p_delta_correct", deltaCorrect)
+        put("p_accuracy_percent", accuracyPercent)
+        put("p_longest_streak", longestStreak)
+    })
+
+    override suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>> =
+        getRestList("/rest/v1/users?or=(player_code.ilike.*${query.trim()}*,email.ilike.*${query.trim()}*)&select=id,player_code,user_profiles(display_name,level,total_xp)&limit=15")
+
+    override suspend fun sendFriendRequest(receiverId: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isConfigured || !isSignedIn()) return@withContext Result.failure(IllegalStateException("Not signed in"))
         runCatching {
             val payload = buildJsonObject {
                 put("sender_id", getUserId())
                 put("receiver_id", receiverId)
                 put("status", "PENDING")
-            }
+            }.toString()
             val req = Request.Builder()
                 .url("$activeUrl/rest/v1/friend_requests")
                 .addHeader("apikey", activeAnonKey)
                 .addHeader("Authorization", "Bearer ${getAccessToken()}")
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .post(payload.toRequestBody("application/json".toMediaType()))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall((payload.length + raw.length).toLong())
                 if (!resp.isSuccessful) error("Request failed: ${resp.code}")
             }
         }
     }
 
-    suspend fun fetchIncomingRequests(): Result<List<FriendRequestDto>> {
+    override suspend fun fetchIncomingRequests(forceRefresh: Boolean): Result<List<FriendRequestDto>> {
         val uid = getUserId()
         if (uid.isBlank()) return Result.success(emptyList())
-        return getRestList("/rest/v1/friend_requests?receiver_id=eq.$uid&status=eq.PENDING")
+        val now = System.currentTimeMillis()
+        val cached = friendRequestCache
+        if (!forceRefresh && cached != null && now < cached.expiresAtMillis) {
+            usageTracker.recordCacheHit()
+            return Result.success(cached.value)
+        }
+        val res = getRestList<FriendRequestDto>("/rest/v1/friend_requests?receiver_id=eq.$uid&status=eq.PENDING")
+        res.onSuccess {
+            friendRequestCache = TimedCacheEntry(it, now + FRIEND_REQ_CACHE_TTL_MS)
+        }
+        return res
     }
 
-    fun connectRealtimeRoom(roomId: String) {
+    /**
+     * Connects to Supabase Realtime ONLY while the user is actively waiting in or playing a match.
+     * Uses exponential backoff reconnects while active, and shuts down cleanly on leave/finish.
+     */
+    override fun connectRealtimeRoom(roomId: String) {
         if (!isConfigured || !isSignedIn()) return
-        disconnectRealtime()
+        if (activeRoomId == roomId && _isRealtimeConnected.value) return
+        activeRoomId = roomId
+        reconnectAttempt = 0
+        openWebSocket(roomId)
+    }
+
+    private fun openWebSocket(roomId: String) {
+        closeSocketOnly()
         val wsUrl = activeUrl
             .replace("https://", "wss://")
             .replace("http://", "ws://") + "/realtime/v1/websocket?apikey=$activeAnonKey&vsn=1.0.0"
@@ -255,12 +384,14 @@ class SupabaseClient(
         val request = Request.Builder().url(wsUrl).build()
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                reconnectAttempt = 0
+                _isRealtimeConnected.value = true
                 val joinMsg = buildJsonObject {
                     put("topic", "realtime:public:multiplayer_players:room_id=eq.$roomId")
                     put("event", "phx_join")
                     put("payload", buildJsonObject {
                         put("config", buildJsonObject {
-                            put("postgres_changes", kotlinx.serialization.json.JsonArray(listOf(
+                            put("postgres_changes", JsonArray(listOf(
                                 buildJsonObject {
                                     put("event", "*")
                                     put("schema", "public")
@@ -273,32 +404,69 @@ class SupabaseClient(
                     })
                     put("ref", "1")
                 }
-                webSocket.send(json.encodeToString(joinMsg))
+                val serialized = json.encodeToString(joinMsg)
+                usageTracker.recordRealtimeMessage(serialized.length.toLong())
+                webSocket.send(serialized)
+
                 heartbeatJob = wsScope.launch {
                     while (true) {
                         delay(25_000)
-                        val hb = buildJsonObject {
+                        val hb = json.encodeToString(buildJsonObject {
                             put("topic", "phoenix")
                             put("event", "heartbeat")
                             put("payload", buildJsonObject {})
                             put("ref", "hb")
-                        }
-                        webSocket.send(json.encodeToString(hb))
+                        })
+                        usageTracker.recordRealtimeMessage(hb.length.toLong())
+                        webSocket.send(hb)
                     }
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                usageTracker.recordRealtimeMessage(text.length.toLong())
                 _realtimeEvents.tryEmit(text)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                _isRealtimeConnected.value = false
+                scheduleReconnectIfStillInRoom()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                _isRealtimeConnected.value = false
+                scheduleReconnectIfStillInRoom()
             }
         })
     }
 
-    fun disconnectRealtime() {
+    private fun scheduleReconnectIfStillInRoom() {
+        val room = activeRoomId ?: return
+        if (reconnectAttempt >= 4) return
+        reconnectJob?.cancel()
+        reconnectJob = wsScope.launch {
+            val backoffMs = (2000L shl reconnectAttempt).coerceAtMost(16_000L)
+            reconnectAttempt++
+            delay(backoffMs)
+            if (activeRoomId == room) {
+                openWebSocket(room)
+            }
+        }
+    }
+
+    private fun closeSocketOnly() {
         heartbeatJob?.cancel()
         heartbeatJob = null
-        webSocket?.close(1000, "Leaving room")
+        webSocket?.close(1000, "Resetting connection")
         webSocket = null
+        _isRealtimeConnected.value = false
+    }
+
+    override fun disconnectRealtime() {
+        activeRoomId = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+        closeSocketOnly()
     }
 
     private suspend inline fun <reified T> callRpc(fnName: String, bodyObj: JsonObject): Result<T> =
@@ -307,15 +475,21 @@ class SupabaseClient(
                 return@withContext Result.failure(IllegalStateException("Sign in with configured Supabase backend first."))
             }
             runCatching {
+                val payload = bodyObj.toString()
                 val req = Request.Builder()
                     .url("$activeUrl/rest/v1/rpc/$fnName")
                     .addHeader("apikey", activeAnonKey)
                     .addHeader("Authorization", "Bearer ${getAccessToken()}")
-                    .post(bodyObj.toString().toRequestBody("application/json".toMediaType()))
+                    .post(payload.toRequestBody("application/json".toMediaType()))
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
+                    usageTracker.recordApiCall((payload.length + raw.length).toLong())
                     if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                    if (T::class == JsonObject::class && raw.isBlank()) {
+                        @Suppress("UNCHECKED_CAST")
+                        return@runCatching buildJsonObject {} as T
+                    }
                     json.decodeFromString<T>(raw)
                 }
             }
@@ -336,6 +510,7 @@ class SupabaseClient(
                 }
                 httpClient.newCall(builder.build()).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
+                    usageTracker.recordApiCall(raw.length.toLong())
                     if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
                     json.decodeFromString<List<T>>(raw)
                 }
@@ -350,5 +525,11 @@ class SupabaseClient(
                 ?: obj["error_description"]?.jsonPrimitive?.content
                 ?: "HTTP $code"
         }.getOrElse { "HTTP $code: ${raw.take(120)}" }
+    }
+
+    companion object {
+        const val LEADERBOARD_CACHE_TTL_MS = 60_000L
+        const val TOURNAMENT_CACHE_TTL_MS = 300_000L
+        const val FRIEND_REQ_CACHE_TTL_MS = 15_000L
     }
 }

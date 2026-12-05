@@ -32,7 +32,6 @@ data class MatchQuestionDto(
     @SerialName("question_index") val questionIndex: Int = 0,
     @SerialName("table_number") val tableNumber: Int = 2,
     val multiplier: Int = 2,
-    @SerialName("correct_answer") val correctAnswer: Int = 4,
     val options: List<Int> = emptyList()
 )
 
@@ -41,6 +40,21 @@ data class SubmitAnswerResponse(
     @SerialName("is_correct") val isCorrect: Boolean = false,
     @SerialName("correct_answer") val correctAnswer: Int = 0,
     @SerialName("points_awarded") val pointsAwarded: Int = 0
+)
+
+@Serializable
+data class FinalizeMatchResponse(
+    @SerialName("match_id") val matchId: String = "",
+    @SerialName("winner_id") val winnerId: String? = null,
+    @SerialName("winner_name") val winnerName: String? = null,
+    @SerialName("winner_score") val winnerScore: Int = 0
+)
+
+@Serializable
+data class OfflineSyncResponse(
+    @SerialName("synced_questions") val syncedQuestions: Int = 0,
+    @SerialName("xp_granted") val xpGranted: Int = 0,
+    @SerialName("all_time_xp") val allTimeXp: Int = 0
 )
 
 @Serializable

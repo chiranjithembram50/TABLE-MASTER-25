@@ -17,6 +17,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tablemaster25.app.data.remote.BackendUsageSnapshot
+import com.tablemaster25.app.data.remote.SupabaseClient
 import com.tablemaster25.app.domain.model.GameCatalog
 import com.tablemaster25.app.domain.model.MasteryStatus
 import com.tablemaster25.app.domain.model.SpacedRepetitionScheduler
@@ -256,6 +258,12 @@ fun ProfileSettingsScreen(
     }
     var customUrl by remember(state.settings.customSupabaseUrl) { mutableStateOf(state.settings.customSupabaseUrl) }
     var customKey by remember(state.settings.customSupabaseAnonKey) { mutableStateOf(state.settings.customSupabaseAnonKey) }
+    var egressWarnMb by remember(state.settings.egressWarningMb) { mutableStateOf(state.settings.egressWarningMb.toString()) }
+    var apiBudgetWarn by remember(state.settings.apiBudgetWarningCount) { mutableStateOf(state.settings.apiBudgetWarningCount.toString()) }
+
+    val usageTracker = (vm.repo.backend as? SupabaseClient)?.usageTracker
+    val usageSnapshot by (usageTracker?.snapshot ?: kotlinx.coroutines.flow.MutableStateFlow(BackendUsageSnapshot())).collectAsState()
+    val rtActive by vm.repo.backend.isRealtimeConnected.collectAsState()
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         GameTopBar(title = "Profile & Settings", onBack = onBack)
@@ -394,6 +402,65 @@ fun ProfileSettingsScreen(
                                 authStatus = "Saved Supabase settings!"
                             }
                         }) { Text("Apply Backend Config") }
+                    }
+                }
+            }
+
+            // Free-Plan Usage Monitor & Configurable Warning Thresholds
+            item {
+                Card(shape = RoundedCornerShape(20.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Backend Usage & Free-Plan Monitor", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        val egressMb = usageSnapshot.egressBytes / (1024.0 * 1024.0)
+                        Text(
+                            "Month: ${usageSnapshot.monthKey} • Realtime WS: ${if (rtActive) "ACTIVE" else "IDLE (0 conn)"}",
+                            fontSize = 12.sp,
+                            color = if (rtActive) Color(0xFF06D6A0) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "Egress: ${"%.3f".format(egressMb)} MB • API Calls: ${usageSnapshot.apiCallsCount} • Cache Hits Saved: ${usageSnapshot.cacheHitsCount} • RT Msgs: ${usageSnapshot.realtimeMessagesCount}",
+                            fontSize = 12.sp
+                        )
+                        usageSnapshot.warningMessage?.let { warn ->
+                            Text(
+                                text = "⚠ $warn",
+                                color = Color(0xFFFF9F1C),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = egressWarnMb,
+                                onValueChange = { egressWarnMb = it.filter { c -> c.isDigit() } },
+                                label = { Text("Egress Warn (MB)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = apiBudgetWarn,
+                                onValueChange = { apiBudgetWarn = it.filter { c -> c.isDigit() } },
+                                label = { Text("API Warn Count") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(onClick = {
+                                scope.launch {
+                                    vm.repo.updateSettings {
+                                        it.copy(
+                                            egressWarningMb = egressWarnMb.toIntOrNull()?.coerceIn(100, 5120) ?: 4096,
+                                            apiBudgetWarningCount = apiBudgetWarn.toIntOrNull()?.coerceIn(50, 50_000) ?: 500
+                                        )
+                                    }
+                                    authStatus = "Updated Free-Plan monitoring thresholds!"
+                                }
+                            }, modifier = Modifier.weight(1f)) { Text("Save Alerts") }
+                            OutlinedButton(onClick = { usageTracker?.resetMonthlyCounters() }, modifier = Modifier.weight(1f)) {
+                                Text("Reset Counters")
+                            }
+                        }
                     }
                 }
             }

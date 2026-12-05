@@ -1,6 +1,7 @@
 package com.tablemaster25.app.data.repository
 
 import com.tablemaster25.app.data.local.*
+import com.tablemaster25.app.data.remote.GameBackendPort
 import com.tablemaster25.app.data.remote.SupabaseClient
 import com.tablemaster25.app.domain.model.GameCatalog
 import com.tablemaster25.app.domain.model.SpacedRepetitionScheduler
@@ -17,8 +18,9 @@ data class AnswerRecordResult(
 
 class GameRepository(
     private val db: AppDatabase,
-    val supabase: SupabaseClient
+    val backend: GameBackendPort
 ) {
+    val supabase: GameBackendPort get() = backend
     val profileFlow: Flow<UserProfileEntity?> = db.userProfileDao().observeProfile()
     val tableProgressFlow: Flow<List<TableProgressEntity>> = db.tableProgressDao().observeAll()
     val historyFlow: Flow<List<QuestionHistoryEntity>> = db.questionHistoryDao().observeRecent()
@@ -37,7 +39,11 @@ class GameRepository(
         AppDatabase.seedDefaultsIfNeeded(db)
         val settings = db.userSettingsDao().getSettings()
         if (settings != null) {
-            supabase.updateRuntimeConfig(settings.customSupabaseUrl, settings.customSupabaseAnonKey)
+            backend.updateRuntimeConfig(settings.customSupabaseUrl, settings.customSupabaseAnonKey)
+            (backend as? SupabaseClient)?.usageTracker?.configureThresholds(
+                settings.egressWarningMb,
+                settings.apiBudgetWarningCount
+            )
         }
         val today = todayIso()
         val profile = db.userProfileDao().getProfile()
@@ -306,7 +312,11 @@ class GameRepository(
         val current = db.userSettingsDao().getSettings() ?: UserSettingsEntity()
         val updated = transform(current)
         db.userSettingsDao().upsert(updated)
-        supabase.updateRuntimeConfig(updated.customSupabaseUrl, updated.customSupabaseAnonKey)
+        backend.updateRuntimeConfig(updated.customSupabaseUrl, updated.customSupabaseAnonKey)
+        (backend as? SupabaseClient)?.usageTracker?.configureThresholds(
+            updated.egressWarningMb,
+            updated.apiBudgetWarningCount
+        )
     }
 
     suspend fun toggleProtectedApp(packageName: String, appName: String, isProtected: Boolean) {
@@ -347,24 +357,29 @@ class GameRepository(
     }
 
     suspend fun syncProgressWithSupabase(): Result<String> {
-        if (!supabase.isConfigured || !supabase.isSignedIn()) {
+        if (!backend.isConfigured || !backend.isSignedIn()) {
             return Result.failure(IllegalStateException("Connect & sign in to Supabase in Profile & Settings to sync."))
         }
         val profile = db.userProfileDao().getProfile() ?: return Result.failure(IllegalStateException("No local profile"))
+        val unsynced = db.questionHistoryDao().getUnsynced()
+        if (unsynced.isEmpty()) {
+            return Result.success("All offline progress is already synced (0 extra writes).")
+        }
+        val deltaQ = unsynced.size
+        val deltaCorrect = unsynced.count { it.isCorrect }
         val acc = if (profile.totalQuestionsAnswered == 0) 100
         else (profile.totalCorrectAnswers * 100 / profile.totalQuestionsAnswered)
 
-        val syncRes = supabase.syncLeaderboardSnapshot(
-            displayName = profile.displayName,
-            avatarId = profile.avatarId,
-            allTimeXp = profile.totalXp,
+        val syncRes = backend.syncOfflineBatch(
+            deltaQuestions = deltaQ,
+            deltaCorrect = deltaCorrect,
             accuracyPercent = acc,
-            highestStreak = profile.longestStreak
+            longestStreak = profile.longestStreak
         )
         return if (syncRes.isSuccess) {
-            val unsynced = db.questionHistoryDao().getUnsynced()
-            if (unsynced.isNotEmpty()) db.questionHistoryDao().markSynced(unsynced.map { it.id })
-            Result.success("Cloud sync complete!")
+            db.questionHistoryDao().markSynced(unsynced.map { it.id })
+            val resp = syncRes.getOrNull()
+            Result.success("Batch synced ${resp?.syncedQuestions ?: deltaQ} offline questions (+${resp?.xpGranted ?: 0} XP)!")
         } else {
             Result.failure(syncRes.exceptionOrNull() ?: IllegalStateException("Sync failed"))
         }

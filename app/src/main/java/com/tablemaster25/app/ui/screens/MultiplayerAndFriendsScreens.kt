@@ -57,30 +57,53 @@ fun OnlineCompetitionScreen(
     // AI Practice Battle (clearly labeled as AI Bot, never fake human)
     var inAiPractice by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isReadyOnline) {
+    LaunchedEffect(isReadyOnline, initialRoomCode) {
         if (isReadyOnline) {
             supabase.fetchTournaments().onSuccess { tournaments = it }
+            if (initialRoomCode.isNotBlank() && activeRoom == null) {
+                supabase.joinRoomByCode(initialRoomCode).onSuccess {
+                    activeRoom = it
+                    statusMsg = "Joined invited room ${it.roomCode} (${it.status})"
+                }
+            }
         }
     }
 
-    // Listen to Supabase Realtime events while inside a room
+    val rtConnected by supabase.isRealtimeConnected.collectAsState()
+
+    // Listen to Supabase Realtime ONLY while in an active room; avoid redundant polling when WS is healthy
     LaunchedEffect(activeRoom?.roomId) {
         val room = activeRoom ?: return@LaunchedEffect
         supabase.connectRealtimeRoom(room.roomId)
+        supabase.fetchRoomPlayers(room.roomId).onSuccess { players = it }
+        if (room.matchId != null && matchQuestions.isEmpty()) {
+            supabase.fetchMatchQuestions(room.matchId).onSuccess { matchQuestions = it }
+        }
+        var lastPlayerFetch = System.currentTimeMillis()
         val collector = launch {
             supabase.realtimeEvents.collect {
-                supabase.fetchRoomPlayers(room.roomId).onSuccess { players = it }
+                val now = System.currentTimeMillis()
+                if (now - lastPlayerFetch >= 1500L) {
+                    lastPlayerFetch = now
+                    supabase.fetchRoomPlayers(room.roomId).onSuccess { players = it }
+                }
             }
         }
         while (activeRoom != null) {
-            supabase.fetchRoomPlayers(room.roomId).onSuccess { players = it }
+            delay(if (rtConnected) 15_000L else 6_000L)
+            if (!rtConnected) {
+                supabase.fetchRoomPlayers(room.roomId).onSuccess { players = it }
+            }
             if (room.matchId != null && matchQuestions.isEmpty()) {
                 supabase.fetchMatchQuestions(room.matchId).onSuccess { matchQuestions = it }
             }
-            delay(3000)
         }
         collector.cancel()
         supabase.disconnectRealtime()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { supabase.disconnectRealtime() }
     }
 
     if (inAiPractice) {
@@ -94,13 +117,18 @@ fun OnlineCompetitionScreen(
 
     if (activeRoom != null && activeRoom!!.matchId != null && matchQuestions.isNotEmpty()) {
         LiveSupabaseMatchRunner(
+            roomId = activeRoom!!.roomId,
             matchId = activeRoom!!.matchId!!,
             roomCode = activeRoom!!.roomCode,
             players = players,
             questions = matchQuestions,
             vm = vm,
             onLeave = {
-                supabase.disconnectRealtime()
+                val leavingRoomId = activeRoom?.roomId
+                scope.launch {
+                    if (leavingRoomId != null) supabase.leaveRoom(leavingRoomId, permanent = true)
+                    else supabase.disconnectRealtime()
+                }
                 activeRoom = null
                 matchQuestions = emptyList()
             }
@@ -140,7 +168,11 @@ fun OnlineCompetitionScreen(
                             }
                             Text("Match starts automatically once another real player joins!", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             OutlinedButton(onClick = {
-                                supabase.disconnectRealtime()
+                                val leavingRoomId = activeRoom?.roomId
+                                scope.launch {
+                                    if (leavingRoomId != null) supabase.leaveRoom(leavingRoomId, permanent = true)
+                                    else supabase.disconnectRealtime()
+                                }
                                 activeRoom = null
                             }) { Text("Leave Queue") }
                         }
@@ -264,6 +296,7 @@ fun OnlineCompetitionScreen(
 
 @Composable
 private fun LiveSupabaseMatchRunner(
+    roomId: String,
     matchId: String,
     roomCode: String,
     players: List<RoomPlayerDto>,
@@ -276,6 +309,16 @@ private fun LiveSupabaseMatchRunner(
     var qStart by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var lastStatus by remember { mutableStateOf("Server-validated 1v1 Battle • Room $roomCode") }
     var finished by remember { mutableStateOf(false) }
+    var finalizedResult by remember { mutableStateOf<FinalizeMatchResponse?>(null) }
+
+    LaunchedEffect(finished) {
+        if (finished) {
+            vm.repo.supabase.finalizeMatch(matchId).onSuccess { res ->
+                finalizedResult = res
+            }
+            vm.repo.supabase.disconnectRealtime()
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp),
@@ -297,8 +340,9 @@ private fun LiveSupabaseMatchRunner(
         Text(lastStatus, fontSize = 13.sp, color = Color(0xFF4CC9F0))
 
         if (finished || qIndex >= questions.size) {
-            val winner = players.maxByOrNull { it.score }
-            MathyBanner("Match Complete! Winner: ${winner?.displayName ?: "You"} (${winner?.score ?: 0} pts)", MathyMood.CELEBRATE)
+            val winnerName = finalizedResult?.winnerName ?: players.maxByOrNull { it.score }?.displayName ?: "You"
+            val winnerScore = finalizedResult?.winnerScore ?: players.maxByOrNull { it.score }?.score ?: 0
+            MathyBanner("Match Complete! Winner: $winnerName ($winnerScore pts)", MathyMood.CELEBRATE)
             Button(onClick = onLeave, modifier = Modifier.fillMaxWidth()) { Text("Exit Arena") }
         } else {
             val q = questions[qIndex]
@@ -434,21 +478,31 @@ fun FriendsChallengeScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 onClick = {
-                                    val code = state.profile.playerCode.takeLast(4) + (10..99).random()
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(
-                                            Intent.EXTRA_TEXT,
-                                            "Join my TABLE MASTER 25 multiplication duel! Room Code: $code\nLink: tablemaster25://room/$code"
-                                        )
+                                    scope.launch {
+                                        if (vm.repo.supabase.isConfigured && vm.repo.supabase.isSignedIn()) {
+                                            vm.repo.supabase.createPrivateRoom("FRIEND_1V1")
+                                                .onSuccess { room ->
+                                                    statusText = "Created Private Room ${room.roomCode}!"
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(
+                                                            Intent.EXTRA_TEXT,
+                                                            "Join my TABLE MASTER 25 multiplication duel! Room Code: ${room.roomCode}\nLink: tablemaster25://room/${room.roomCode}"
+                                                        )
+                                                    }
+                                                    context.startActivity(Intent.createChooser(shareIntent, "Invite Friend"))
+                                                }
+                                                .onFailure { statusText = it.message ?: "Could not create room." }
+                                        } else {
+                                            statusText = "Connect & sign in to Supabase in Profile & Settings to host private rooms."
+                                        }
                                     }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Invite Friend"))
                                 },
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
-                                Text("Share Room Link")
+                                Text("Create & Share Room")
                             }
                         }
                         OutlinedTextField(
@@ -460,10 +514,14 @@ fun FriendsChallengeScreen(
                         )
                         Button(
                             onClick = {
-                                statusText = if (vm.repo.supabase.isConfigured && vm.repo.supabase.isSignedIn()) {
-                                    "Ready to join room $roomCodeInput via Online Competition!"
-                                } else {
-                                    "Connect & sign in to Supabase in Profile & Settings to join online room $roomCodeInput."
+                                scope.launch {
+                                    if (vm.repo.supabase.isConfigured && vm.repo.supabase.isSignedIn()) {
+                                        vm.repo.supabase.joinRoomByCode(roomCodeInput)
+                                            .onSuccess { statusText = "Joined room ${it.roomCode} (${it.status})! Open Online Competition to play." }
+                                            .onFailure { statusText = it.message ?: "Could not join room." }
+                                    } else {
+                                        statusText = "Connect & sign in to Supabase in Profile & Settings to join online room $roomCodeInput."
+                                    }
                                 }
                             },
                             enabled = roomCodeInput.isNotBlank(),
@@ -532,6 +590,7 @@ fun LeaderboardScreen(
         "daily_xp" to "Daily",
         "weekly_xp" to "Weekly",
         "monthly_xp" to "Monthly",
+        "friends" to "Friends",
         "accuracy_percent" to "Accuracy",
         "highest_streak" to "Streak"
     )
@@ -541,12 +600,16 @@ fun LeaderboardScreen(
 
     LaunchedEffect(selectedCol) {
         if (vm.repo.supabase.isConfigured) {
-            vm.repo.supabase.fetchLeaderboard(selectedCol)
-                .onSuccess {
-                    entries = it
-                    infoMsg = "Live Global Leaderboard (${it.size} players)"
-                }
-                .onFailure { infoMsg = "Offline or unauthenticated — showing local rank." }
+            val res = if (selectedCol == "friends") {
+                vm.repo.supabase.fetchFriendsLeaderboard()
+            } else {
+                vm.repo.supabase.fetchLeaderboard(selectedCol)
+            }
+            res.onSuccess {
+                entries = it
+                infoMsg = if (selectedCol == "friends") "Friends Leaderboard (${it.size} players • 60s cached)"
+                else "Live Global Leaderboard (${it.size} players • 60s cached)"
+            }.onFailure { infoMsg = "Offline or unauthenticated — showing local rank." }
         }
     }
 
