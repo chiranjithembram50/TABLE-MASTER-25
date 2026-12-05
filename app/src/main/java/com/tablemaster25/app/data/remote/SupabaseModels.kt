@@ -1,0 +1,101 @@
+package com.tablemaster25.app.data.remote
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class SupabaseSession(
+    @SerialName("access_token") val accessToken: String = "",
+    @SerialName("refresh_token") val refreshToken: String = "",
+    @SerialName("expires_in") val expiresIn: Long = 3600L,
+    val user: SupabaseAuthUser? = null
+)
+
+@Serializable
+data class SupabaseAuthUser(
+    val id: String = "",
+    val email: String? = null
+)
+
+@Serializable
+data class QuickMatchResponse(
+    @SerialName("room_id") val roomId: String = "",
+    @SerialName("room_code") val roomCode: String = "",
+    @SerialName("match_id") val matchId: String? = null,
+    val status: String = "WAITING"
+)
+
+@Serializable
+data class MatchQuestionDto(
+    val id: String = "",
+    @SerialName("match_id") val matchId: String = "",
+    @SerialName("question_index") val questionIndex: Int = 0,
+    @SerialName("table_number") val tableNumber: Int = 2,
+    val multiplier: Int = 2,
+    @SerialName("correct_answer") val correctAnswer: Int = 4,
+    val options: List<Int> = emptyList()
+)
+
+@Serializable
+data class SubmitAnswerResponse(
+    @SerialName("is_correct") val isCorrect: Boolean = false,
+    @SerialName("correct_answer") val correctAnswer: Int = 0,
+    @SerialName("points_awarded") val pointsAwarded: Int = 0
+)
+
+@Serializable
+data class RoomPlayerDto(
+    val id: String = "",
+    @SerialName("room_id") val roomId: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    val score: Int = 0,
+    @SerialName("correct_count") val correctCount: Int = 0,
+    @SerialName("current_question_index") val currentQuestionIndex: Int = 0,
+    @SerialName("is_connected") val isConnected: Boolean = true
+)
+
+@Serializable
+data class LeaderboardEntryDto(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("avatar_id") val avatarId: String = "avatar_astronaut",
+    @SerialName("daily_xp") val dailyXp: Int = 0,
+    @SerialName("weekly_xp") val weeklyXp: Int = 0,
+    @SerialName("monthly_xp") val monthlyXp: Int = 0,
+    @SerialName("all_time_xp") val allTimeXp: Int = 0,
+    @SerialName("accuracy_percent") val accuracyPercent: Int = 0,
+    @SerialName("highest_streak") val highestStreak: Int = 0
+)
+
+@Serializable
+data class FriendSearchDto(
+    val id: String = "",
+    @SerialName("player_code") val playerCode: String = "",
+    @SerialName("user_profiles") val profile: FriendProfileSnippet? = null
+)
+
+@Serializable
+data class FriendProfileSnippet(
+    @SerialName("display_name") val displayName: String = "Player",
+    val level: Int = 1,
+    @SerialName("total_xp") val totalXp: Int = 0
+)
+
+@Serializable
+data class FriendRequestDto(
+    val id: String = "",
+    @SerialName("sender_id") val senderId: String = "",
+    @SerialName("receiver_id") val receiverId: String = "",
+    val status: String = "PENDING"
+)
+
+@Serializable
+data class TournamentDto(
+    val id: String = "",
+    val title: String = "",
+    val cadence: String = "DAILY",
+    val status: String = "ACTIVE",
+    @SerialName("reward_coins") val rewardCoins: Int = 300,
+    @SerialName("reward_diamonds") val rewardDiamonds: Int = 5
+)
