@@ -119,7 +119,13 @@ enum class OpponentStatus {
     /** A mix: at least one gone, at least one still here (group rooms). */
     MIXED;
 
-    /** True when the remaining player may finish and be awarded the win by forfeit. */
+    /**
+     * True when the player may finish and be awarded the win by forfeit.
+     *
+     * Only when EVERY opponent is confirmed gone. While anyone is still connected - even in a group
+     * room where somebody else has left - the match continues normally, because awarding a win while
+     * a real opponent is still playing would be both wrong and exploitable.
+     */
     val forfeitAvailable: Boolean get() = this == LEFT || this == OFFLINE
 
     /** The message shown on the connected player's screen. Never blank while a match is live. */
@@ -129,7 +135,7 @@ enum class OpponentStatus {
         RECONNECTING -> "$opponentName lost connection. Waiting for them to return…"
         LEFT -> "OPPONENT LEFT THE MATCH. You can finish and win by forfeit."
         OFFLINE -> "OPPONENT OFFLINE. You can finish and win by forfeit."
-        MIXED -> "Some players left the match. You can finish and win by forfeit."
+        MIXED -> "Some players left the match. The players still connected are carrying on."
     }
 }
 

@@ -224,11 +224,12 @@ class MultiplayerStartSyncTest {
 
     @Test
     fun onlyRealRowChangesAreParsedAndEverythingElseIsIgnored() {
-        val roomUpdate = """
-            {"topic":"realtime:public:multiplayer_players:room_id=eq.r1","event":"postgres_changes",
-             "payload":{"data":{"schema":"public","table":"multiplayer_rooms","eventType":"UPDATE",
-             "new":{"id":"r1","room_id":"r1","status":"COUNTDOWN"},"old":{"id":"r1","room_id":"r1"}}}},"ref":null}
-        """.trimIndent()
+        // The frame a phone really receives when the host starts the match: a rooms UPDATE.
+        val roomUpdate = "{\"topic\":\"realtime:public:multiplayer_players:room_id=eq.r1\"," +
+            "\"event\":\"postgres_changes\",\"payload\":{\"data\":{\"schema\":\"public\"," +
+            "\"table\":\"multiplayer_rooms\",\"eventType\":\"UPDATE\"," +
+            "\"new\":{\"id\":\"r1\",\"room_id\":\"r1\",\"status\":\"COUNTDOWN\"}," +
+            "\"old\":{\"id\":\"r1\",\"room_id\":\"r1\"}}},\"ref\":null}"
         val change = RealtimeProtocol.parseChange(roomUpdate)
         assertNotNull(change)
         assertEquals(RoomChange("multiplayer_rooms", "UPDATE"), change)
@@ -376,7 +377,10 @@ class MultiplayerStartSyncTest {
             "u1"
         )
         assertEquals(OpponentStatus.MIXED, mixed)
-        assertTrue(mixed.forfeitAvailable)
+        // Somebody is still connected, so the match carries on: no forfeit may be offered, and the
+        // banner must not promise one.
+        assertFalse("a forfeit must not be offered while an opponent is still connected", mixed.forfeitAvailable)
+        assertFalse(mixed.banner("Bob").contains("forfeit"))
     }
 
     @Test
