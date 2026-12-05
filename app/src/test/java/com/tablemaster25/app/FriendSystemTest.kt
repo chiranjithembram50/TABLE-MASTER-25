@@ -212,10 +212,10 @@ class FriendSystemTest {
         val changes = message["payload"]?.jsonObject
             ?.get("config")?.jsonObject
             ?.get("postgres_changes")?.jsonArray
-        assertNotNull(changes)
+            ?: error("the social join message carries no postgres_changes config")
         assertEquals(
             "a player is a sender on one row and a receiver on another, so both columns are filtered",
-            6, changes!!.size
+            6, changes.size
         )
 
         val filters = changes.map { entry ->

@@ -859,13 +859,16 @@ class SupabaseClient(
     }
 
     override suspend fun sendFriendRequest(receiverId: String): Result<FriendRequestResultDto> =
-        callRpc("send_friend_request", buildJsonObject { put("p_receiver_id", receiverId) })
+        callRpc<FriendRequestResultDto>(
+            "send_friend_request",
+            buildJsonObject { put("p_receiver_id", receiverId) }
+        )
 
     override suspend fun respondToFriendRequest(
         requestId: String,
         accept: Boolean
     ): Result<FriendRespondResultDto> =
-        callRpc(
+        callRpc<FriendRespondResultDto>(
             "respond_to_friend_request",
             buildJsonObject {
                 put("p_request_id", requestId)
@@ -874,17 +877,20 @@ class SupabaseClient(
         )
 
     override suspend fun fetchFriends(forceRefresh: Boolean): Result<List<FriendEntryDto>> =
-        callRpc("list_friends", buildJsonObject { })
+        callRpc<List<FriendEntryDto>>("list_friends", buildJsonObject { })
 
     override suspend fun fetchFriendRequests(direction: String): Result<List<FriendRequestEntryDto>> =
-        callRpc("list_friend_requests", buildJsonObject { put("p_direction", direction) })
+        callRpc<List<FriendRequestEntryDto>>(
+            "list_friend_requests",
+            buildJsonObject { put("p_direction", direction) }
+        )
 
     override suspend fun sendGameInvitation(
         receiverId: String,
         gameMode: String,
         balloonSpeed: Int
     ): Result<InvitationSendResultDto> =
-        callRpc(
+        callRpc<InvitationSendResultDto>(
             "send_game_invitation",
             buildJsonObject {
                 put("p_receiver_id", receiverId)
@@ -897,7 +903,7 @@ class SupabaseClient(
         invitationId: String,
         accept: Boolean
     ): Result<InvitationAcceptDto> =
-        callRpc(
+        callRpc<InvitationAcceptDto>(
             "respond_to_game_invitation",
             buildJsonObject {
                 put("p_invitation_id", invitationId)
@@ -910,11 +916,14 @@ class SupabaseClient(
         }
 
     override suspend fun cancelGameInvitation(invitationId: String): Result<InvitationCancelResultDto> =
-        callRpc("cancel_game_invitation", buildJsonObject { put("p_invitation_id", invitationId) })
+        callRpc<InvitationCancelResultDto>(
+            "cancel_game_invitation",
+            buildJsonObject { put("p_invitation_id", invitationId) }
+        )
             .onSuccess { refreshPendingInvitations() }
 
     override suspend fun fetchGameInvitations(): Result<List<GameInvitationEntryDto>> =
-        callRpc("list_game_invitations", buildJsonObject { })
+        callRpc<List<GameInvitationEntryDto>>("list_game_invitations", buildJsonObject { })
 
     // -------------------------------------------------------------------------------------
     // Friend-system Realtime: its own channel, so it never disturbs the room channel a player
