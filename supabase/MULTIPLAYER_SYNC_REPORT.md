@@ -4,7 +4,7 @@
 room game-mode selection, a shared balloon-speed setting, and correct offline / forfeit handling.
 
 **Branch:** `arena/dbf0ce98-table-master-25`
-**Commits:** `2d198e8` (the fix) and `ed4ce55` (two test assertions CI caught)
+**Commits:** `2d198e8` (the fix), `ed4ce55` (two test assertions CI caught), `eff6a77` (this report)
 **Migrations applied to the live project `rezwxgyjnpwvcpredsfj`:** 008 and 009
 **`main`:** untouched — still `27265cc`, 0 commits added, no merge, no pull request.
 
@@ -308,16 +308,19 @@ flow), so an APK built before this fix will still show the old behaviour even th
 already fixed. The old APK is also *incompatible in one direction*: it never calls `start_match`, so
 on an old APK nothing would ever start a private room — both players must update.
 
-Fresh CI artifact: **`TABLE-MASTER-25-Debug-APK`, id `15946971321`, 38,483,264 bytes**, from run
-47553657371 on `ed4ce55`. Install that build on **both** phones. No signed release APK was produced
-(no signing secrets configured), which is unchanged from before.
+Fresh CI artifact: **`TABLE-MASTER-25-Debug-APK`, id `15946194139`, 38,483,272 bytes**, from run
+47554062791 on `eff6a77` (current HEAD). Install that build on **both** phones. The previous run
+47553657371 on `ed4ce55` produced artifact `15946971321` with the same code plus this report. No
+signed release APK was produced (no signing secrets configured), which is unchanged from before.
 
 ## 11. Git commit hash and working branch
 
 * Branch: **`arena/dbf0ce98-table-master-25`** (branched from `27265cc` of `main`).
 * **`2d198e8`** — `fix(multiplayer): server-authoritative match start, room game mode, balloon speed`
-* **`ed4ce55`** — `test(multiplayer): fix the two failing start-sync assertions and the MIXED banner` ← current HEAD
-* Both pushed to `origin/arena/dbf0ce98-table-master-25`. Working tree clean.
+* **`ed4ce55`** — `test(multiplayer): fix the two failing start-sync assertions and the MIXED banner`
+* **`eff6a77`** — `docs(multiplayer): report the root cause, test evidence and the remaining device pass` ← current HEAD
+* All three pushed to `origin/arena/dbf0ce98-table-master-25`. Working tree clean.
+* CI on HEAD: Android run **47554062791** `success` (159/159), Website run **47554062803** `success`.
 
 ## 12. Confirmation about `main`
 
@@ -363,7 +366,7 @@ join from a shared invite, and any two-device run. Scenario 11 in particular was
 
 ### The device pass that still has to be done (≈15 minutes)
 
-1. Install artifact **15946971321** on **both** phones and sign in as two different real accounts.
+1. Install artifact **15946194139** on **both** phones and sign in as two different real accounts.
 2. Phone A: Online Competition → choose **BALLOON POP-UP**, set **VERY HIGH**, → **Create Private
    Room** → share the code. Phone B: enter the code → **Join Private Room**.
 3. Check both lobbies list the same two players and the same mode + speed.
