@@ -9,6 +9,8 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { publicKeyKind, validateConfig } from '../assets/js/auth-core.js';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '..');
 const repoRoot = resolve(webRoot, '..');
@@ -78,6 +80,7 @@ function codeOnly(text) {
 check('no secret credentials in the published website', () => {
   const patterns = [
     /service[_-]?role/i,
+    /sb_secret_[A-Za-z0-9_-]{20,}/i,
     /smtp[_-]?pass/i,
     /client[_-]?secret/i,
     /api[_-]?secret/i,
@@ -100,19 +103,76 @@ check('no hard-coded JWT tokens', () => {
   }
 });
 
-/* 3. The shipped config is a placeholder, so the site cannot silently talk to
-      somebody else's project, and it honestly reports "not configured". */
-check('config.js ships placeholders only', () => {
+/* 3. The shipped configuration is either (a) both documented placeholders, which
+      makes the site honestly report "not configured", or (b) a real project URL
+      plus a PUBLIC key. A secret/service_role key must never be committed, and a
+      half-configured file (URL without key) is rejected too. */
+check('config.js is configured with public values only', () => {
   const config = byName('web/config.js');
   assert(config, 'web/config.js is missing');
+  const valueOf = (field) => {
+    const match = config.text.match(new RegExp(`${field}:\\s*'([^']*)'`));
+    return match ? match[1] : null;
+  };
+  const url = valueOf('supabaseUrl');
+  const key = valueOf('supabaseAnonKey');
+  assert(url !== null, 'config.js must define supabaseUrl');
+  assert(key !== null, 'config.js must define supabaseAnonKey');
+
+  const placeholderUrl = url === 'REPLACE_WITH_YOUR_SUPABASE_PROJECT_URL';
+  const placeholderKey = key === 'REPLACE_WITH_YOUR_SUPABASE_ANON_PUBLIC_KEY';
   assert(
-    /supabaseUrl:\s*'REPLACE_WITH_YOUR_SUPABASE_PROJECT_URL'/.test(config.text),
-    'supabaseUrl placeholder was changed — commit only the placeholder version',
+    placeholderUrl === placeholderKey,
+    'config.js must hold BOTH real values or BOTH placeholders — a half-configured site fails at runtime',
+  );
+  if (placeholderUrl) return; // unconfigured fork: the site shows the "not configured" page
+
+  assert(
+    /^https:\/\/[a-z0-9]{20}\.supabase\.co$/.test(url),
+    `supabaseUrl must be https://<20-character project ref>.supabase.co — got "${url}"`,
+  );
+
+  const kind = publicKeyKind(key);
+  assert(
+    kind === 'publishable' || kind === 'legacy-anon',
+    `supabaseAnonKey must be a PUBLIC key ("sb_publishable_..." or an anon-role JWT) — this one is "${kind}"`,
+  );
+  assert(!/sb_secret_[A-Za-z0-9_-]{20,}/i.test(key), 'a secret key must never be committed to a public website');
+
+  const validated = validateConfig({ supabaseUrl: url, supabaseAnonKey: key });
+  assert(validated.ok, `the shipped config must pass the website's own validateConfig(): ${validated.problem}`);
+  assert(
+    validated.normalized === url,
+    `validateConfig() normalizes "${url}" to "${validated.normalized}" — the site would call the wrong host`,
+  );
+
+  // A legacy anon JWT carries the project ref it belongs to: it must match the URL,
+  // otherwise the site would send one project's key to another project.
+  if (kind === 'legacy-anon') {
+    const ref = url.replace(/^https:\/\//, '').replace(/\.supabase\.co$/, '');
+    const payload = key.split('.')[1] || '';
+    const decoded = JSON.parse(Buffer.from(payload.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+    assert(decoded.ref === ref, `that anon key belongs to project "${decoded.ref}", not "${ref}"`);
+    assert(decoded.role === 'anon', `that JWT has role "${decoded.role}" — only "anon" may be published`);
+  }
+});
+
+/* 3b. The public key in config.js is the one the site actually sends, and the
+      request headers never carry anything but that public key. */
+check('the website only ever sends the configured public key', () => {
+  const auth = byName('web/assets/js/supabase-auth.js');
+  const site = byName('web/assets/js/site.js');
+  assert(auth && site, 'supabase-auth.js and site.js must exist');
+  assert(/apikey:\s*anonKey/.test(auth.text), 'the client must send the public key in the apikey header');
+  assert(
+    /Authorization:\s*`Bearer \$\{accessToken \|\| anonKey\}`/.test(auth.text),
+    'Authorization must carry the player session token when there is one, else the public key',
   );
   assert(
-    /supabaseAnonKey:\s*'REPLACE_WITH_YOUR_SUPABASE_ANON_PUBLIC_KEY'/.test(config.text),
-    'supabaseAnonKey placeholder was changed — never commit real keys',
+    /SITE_CONFIG\.supabaseAnonKey/.test(site.text),
+    'site.js must read the key from config.js rather than hard-coding one',
   );
+  assert(!/['"`]sb_secret_/.test(site.text + auth.text), 'no secret key literal may appear in shipped code');
 });
 
 /* 4. Email templates use only variables Supabase Auth actually provides. */

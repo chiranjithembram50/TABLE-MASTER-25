@@ -2,10 +2,11 @@
  * Rendering smoke tests: boots the real `site.js` inside a minimal DOM stub and
  * asserts what a player would actually see for every page.
  *
- * The shipped `web/config.js` still holds placeholders, so the site cannot talk
- * to a real project from a test run. Preview mode (`?demo=…`) renders each page
- * with synthetic callback data and never issues a request, which makes it the
- * correct way to exercise the rendering pipeline here.
+ * `web/config.js` now holds the real TABLE-MASTER-25 project, so the DOM stub
+ * installs a recording `fetch` (see `dom-stub.mjs`): tests still make **no**
+ * network calls, but they can assert exactly which endpoint and headers the
+ * rendered page would send. Preview mode (`?demo=…`) renders each page with
+ * synthetic callback data and never issues a request at all.
  */
 
 import test, { describe } from 'node:test';
@@ -168,8 +169,51 @@ describe('tokens are scrubbed from the address bar before rendering', () => {
     assert.equal(clean.includes('eyJhbGci'), false);
   });
 
-  test('no token is written to session storage on a signup callback', () => {
-    assert.deepEqual(page.storage, []);
+  test('session storage holds only an irreversible fingerprint, never a token', () => {
+    // With a real configuration the one-time-use guard records the callback it has
+    // consumed. It stores an FNV hash + length, so no token material is retained.
+    const keys = page.storage.map(([key]) => key);
+    assert.deepEqual(keys, ['tm25_consumed_callbacks'], `unexpected storage keys: ${keys.join(', ')}`);
+    const serialized = JSON.stringify(page.storage);
+    for (const secret of ['eyJhbGci', 'rf_secret', 'access_token', 'refresh_token']) {
+      assert.equal(serialized.includes(secret), false, `"${secret}" must never be persisted`);
+    }
+    assert.match(serialized, /tm25-[a-z0-9]+-[a-z0-9]+/, 'only a fingerprint may be stored');
+  });
+
+  test('the recovery session is not stored for a signup callback', () => {
+    assert.equal(page.storage.some(([key]) => key === 'tm25_recovery_session'), false);
+  });
+});
+
+describe('the rendered page talks to the configured Supabase project', () => {
+  const page = loadPage(`${SITE}/?type=signup#access_token=eyJhbGci.secret.value&refresh_token=rf_secret&type=signup&sb=`);
+
+  test('it calls the real project URL, not a placeholder host', () => {
+    assert.equal(page.fetchCalls.length, 1, `expected one request, got ${JSON.stringify(page.fetchCalls)}`);
+    assert.equal(page.fetchCalls[0].url, 'https://rezwxgyjnpwvcpredsfj.supabase.co/auth/v1/user');
+    assert.equal(page.fetchCalls[0].method, 'GET');
+  });
+
+  test('the public key goes in apikey and the player token in Authorization', () => {
+    const headers = page.fetchCalls[0].headers;
+    assert.match(headers.apikey, /^sb_publishable_[A-Za-z0-9_-]{20,}$/);
+    assert.equal(headers.Authorization, 'Bearer eyJhbGci.secret.value');
+    assert.equal(headers.apikey === headers.Authorization.replace('Bearer ', ''), false,
+      'the public key must not be used as the session token');
+  });
+
+  test('no request leaves the configured project and none carries a secret key', () => {
+    for (const call of page.fetchCalls) {
+      assert.equal(new URL(call.url).origin, 'https://rezwxgyjnpwvcpredsfj.supabase.co');
+      assert.equal(/sb_secret_|service_role/i.test(JSON.stringify(call)), false);
+    }
+  });
+
+  test('a rejected session renders the branded error page, not the configuration error', () => {
+    // The stub answers 401, which is what an expired or already-used link produces.
+    assert.match(page.dump.text, /SESSION NO LONGER AVAILABLE|LINK HAS EXPIRED|ERROR/i);
+    assert.equal(page.dump.text.includes('THIS PAGE IS NOT CONFIGURED YET'), false);
   });
 });
 

@@ -17,18 +17,61 @@ npm run check # static security gate
 | `auth-core.test.mjs` | Real GoTrue callback shapes are parsed correctly (implicit-flow session in the fragment, PKCE `?code=`, `error_code`/`error_description` in query *and* fragment, `?token=<hash>` links, token-free app notices). Error codes map to branded copy with the right next action. URLs are scrubbed. A token can only be consumed once. Rate limiting works. Password rules match the app. Project URLs with `/rest/v1` are normalised. Deep links contain no tokens. A privileged key is rejected. |
 | `auth-flow.test.mjs` | Every callback produces the right page: (A) success, (B) error, (C) reset, (D) pending — with the exact headings and messages from the brief, and with valid actions only. |
 | `supabase-auth.test.mjs` | Exact endpoints, methods, headers (`apikey`, `Authorization`, `redirect_to` **as a header**) and bodies (`{type, token_hash}` only on `/verify`, `{type:"signup",email}` on `/resend`, `{email}` on `/recover`, `{password}` on `PUT /user`). Error mapping for expired / already-used / weak-password / session-expired / rate-limited / 500 / offline / timeout. Refuses to run unconfigured. |
-| `site-integrity.test.mjs` | Branding, no Supabase naming in player-visible text, relative asset paths, app palette, logo colours match the launcher icon, preview mode cannot call Supabase, email templates use only supported variables and never expose `.SiteURL`, documentation covers every required configuration step. |
+| `site-integrity.test.mjs` | Branding, no Supabase naming in player-visible text, relative asset paths, app palette, logo colours match the launcher icon, preview mode cannot call Supabase, email templates use only supported variables and never expose `.SiteURL`, documentation covers every required configuration step, and the shipped `config.js` holds a real project URL with a **public** key. |
+| `site-config.test.mjs` | The production configuration itself: it points at project `rezwxgyjnpwvcpredsfj`, passes `validateConfig()`, is accepted by the auth client, sends `apikey` = the public key and `Authorization` = the player's token, builds every endpoint once, matches the Android app's password rule and deep link, and refuses to let `write-config.mjs` publish a secret key. This is the regression suite for the "THIS PAGE IS NOT CONFIGURED YET" incident. |
+| `site-render.test.mjs` | Boots the real `site.js` in a DOM stub and asserts what a player sees on every page, that tokens are scrubbed from the address bar, that session storage keeps only an irreversible fingerprint, and — since the config is now real — that the rendered page would call `https://rezwxgyjnpwvcpredsfj.supabase.co/auth/v1/user`. The stub's recording `fetch` means **no test ever touches the network**. |
+| `email-templates.test.mjs` | The three Supabase email templates: supported variables only, `{{ .ConfirmationURL }}` exactly once, branding/colours, mobile layout, no backend leakage, the simulated GoTrue 303 redirect chain landing on this site, and every button label quoted in an email existing verbatim in the app. |
 
 These are **simulated** tests: a fake `fetch` records what the browser would send.
 They prove the client-side contract, not that Supabase accepted a real request.
 
 ---
 
+## Layer 1.5 — live, read-only, changes nothing
+
+```bash
+cd web
+npm run check:live           # probes the real project (needs internet)
+npm run check:live:offline   # local validation only
+```
+
+`scripts/check-live-config.mjs` is the one check that talks to the actual Supabase
+project. It performs **local validation** first (is `config.js` usable, is the key
+public, are the endpoints well formed), then three requests that cannot change
+anything:
+
+| Request | Proves |
+| --- | --- |
+| `GET /auth/v1/health` | the project is reachable |
+| `GET /auth/v1/settings` | the **published public key is accepted** by the project |
+| `POST /auth/v1/verify` with an invalid 56-char token hash | the auth API answers this site and correctly refuses a bad token |
+
+No user is created, no email is sent, no password is touched, and the key is never
+printed. Exit `0` = valid and accepted, `1` = rejected/invalid (CI fails),
+`2` = the project could not be reached (CI warns only). CI runs it on every push.
+
+This still is **not** an end-to-end proof: only Layer 2 below shows that a real
+email arrives and a real link completes the flow.
+
+---
+
 ## Layer 2 — real end-to-end tests (need a deployed HTTPS site + dashboard access)
 
-Prerequisites: §3–§6 of `web/README.md` completed, real SMTP configured, the APK
-built with `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_AUTH_SITE_URL`, and two
-throwaway email addresses.
+Prerequisites — current status of each:
+
+| Prerequisite | Status |
+| --- | --- |
+| Site configured (`web/config.js` → project `rezwxgyjnpwvcpredsfj` + public publishable key) | ✅ done |
+| Site deployed over HTTPS | ✅ done — <https://table-master-25-auth.pages.dev> |
+| Supabase *Site URL* / *Redirect URLs* include that origin and `tablemaster25://auth-callback` | ✅ done (read back from the project) |
+| Email provider ON, **Confirm email** required, minimum password 6, custom SMTP | ✅ done |
+| Branded email templates pasted into the dashboard | ⬜ **still the Supabase defaults** — §5 of `web/README.md` |
+| APK built with `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_AUTH_SITE_URL` | ⬜ set `SUPABASE_AUTH_SITE_URL=https://table-master-25-auth.pages.dev` (the repo secret is not readable from here) |
+| Two throwaway email addresses | ⬜ yours |
+
+Until the templates are pasted, the emails players receive are Supabase's plain
+default ones — the links still land on the branded site (Site URL and Redirect URLs
+are correct), but the inbox copy is not TABLE MASTER 25 branded.
 
 ### 2.1 New account → verification → sign in
 
@@ -42,7 +85,7 @@ throwaway email addresses.
 | 6 | **Sign In** with the same email + password | "Signed in as … Cloud sync is now active." |
 | 7 | Kill and reopen the app | Still signed in (session restored / silently refreshed). |
 | 8 | Tap the same email link again | Page **(B)**: "THIS LINK HAS ALREADY BEEN USED" + a **REQUEST A NEW VERIFICATION EMAIL** button. |
-| 9 | Wait for the link to expire (or lower *OTP expiry* to 60 s in the dashboard first) and tap it | Page **(B)**: "THIS LINK HAS EXPIRED". |
+| 9 | Wait for the link to expire — this project's *OTP expiry* is 3600 s (1 hour); lower it to 60 s in the dashboard first to test quickly — and tap it | Page **(B)**: "THIS LINK HAS EXPIRED". |
 | 10 | Registration screen → **Resend Verification Email** twice quickly | Second tap is blocked with a countdown ("Please wait N seconds…"), and Supabase's own hourly limit is never hit. |
 | 11 | Register the same email again | "This email is already registered. Use Sign In instead, or tap Reset Password." |
 

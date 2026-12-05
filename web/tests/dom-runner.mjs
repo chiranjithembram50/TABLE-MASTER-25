@@ -22,6 +22,7 @@ process.stdout.write(
     dump: dom.dump(),
     replaceStateCalls: dom.replaceStateCalls,
     storage: [...dom.storage.entries()],
+    fetchCalls: dom.fetchCalls,
     reloads: dom.reloads,
   }),
 );

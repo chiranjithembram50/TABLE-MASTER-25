@@ -106,14 +106,43 @@ function collect(node, out) {
 }
 
 /**
- * Installs `window` and `document` globals for the given URL.
- * @returns {{ view: StubNode, replaceStateCalls: string[], storage: Map, dump: Function }}
+ * Installs `window`, `document` and a recording `fetch` stub for the given URL.
+ *
+ * The fetch stub matters now that `web/config.js` holds a real project: without
+ * it, rendering a callback page in a test would send a genuine HTTPS request to
+ * the live Supabase project. Tests must never touch the network, so every call
+ * is recorded and answered locally (401 by default). Pass `options.respond` to
+ * answer differently, e.g. `() => ({ status: 200, body: { ... } })`.
+ *
+ * @returns {{ view: StubNode, replaceStateCalls: string[], storage: Map, fetchCalls: object[], dump: Function }}
  */
-export function installDom(href = 'https://tablemaster25.example.com/') {
+export function installDom(href = 'https://tablemaster25.example.com/', options = {}) {
   registry.clear();
   const replaceStateCalls = [];
   const storage = new Map();
   const reloads = [];
+  const fetchCalls = [];
+
+  const respond =
+    options.respond ||
+    (() => ({
+      status: 401,
+      body: { error_code: 'session_not_found', error_description: 'stubbed response: tests make no network calls' },
+    }));
+
+  globalThis.fetch = async (url, init = {}) => {
+    const call = {
+      url: String(url),
+      method: String(init.method || 'GET'),
+      headers: { ...(init.headers || {}) },
+      body: init.body === undefined ? null : String(init.body),
+    };
+    fetchCalls.push(call);
+    const answer = respond(call) || {};
+    const status = Number(answer.status) || 0;
+    const text = typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body ?? {});
+    return { ok: status >= 200 && status < 300, status, text: async () => text };
+  };
 
   const view = new StubNode('section');
   view.setAttribute('id', 'view');
@@ -159,6 +188,7 @@ export function installDom(href = 'https://tablemaster25.example.com/') {
     window,
     replaceStateCalls,
     storage,
+    fetchCalls,
     reloads,
     dump() {
       const out = collect(view, { texts: [], buttons: [], links: [], inputs: [], html: [] });

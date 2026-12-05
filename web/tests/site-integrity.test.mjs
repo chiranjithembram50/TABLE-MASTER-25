@@ -12,6 +12,10 @@ import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { parseAuthRedirect, publicKeyKind, validateConfig } from '../assets/js/auth-core.js';
+import { Page, planAuthFlow } from '../assets/js/auth-flow.js';
+import SITE_CONFIG from '../config.js';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '..');
 const repoRoot = resolve(webRoot, '..');
@@ -93,7 +97,7 @@ describe('custom email templates', () => {
       });
 
       test('states the link expiry and that it is single use', () => {
-        assert.match(visible, /24 hours/);
+        assert.match(visible, /valid for 1 hour/);
         assert.match(visible, /works once/i);
       });
 
@@ -144,9 +148,23 @@ describe('documentation tells the owner exactly what to configure', () => {
     assert.match(readme, /Reset password/);
   });
 
-  test('is honest that the site is not live until it is deployed', () => {
-    assert.match(readme, /not deployed/i);
+  test('is honest about what is live and what is still unproven', () => {
+    // The site IS deployed and configured now; the honest caveat moved to the
+    // email flows, which have not been exercised with a real inbox.
+    assert.match(readme, /table-master-25-auth\.pages\.dev/);
     assert.match(readme, /HTTPS/);
+    assert.match(readme, /not yet proven|unverified/i);
+    // The status paragraph is a wrapped blockquote, so flatten markers and whitespace.
+    const flat = readme.replace(/^>\s?/gm, '').replace(/\s+/g, ' ');
+    assert.match(flat, /no real verification or password-reset email has been sent or clicked/i);
+    assert.equal(/this site is not deployed yet/i.test(readme), false, 'stale "not deployed" claim left in the docs');
+  });
+
+  test('documents the configured project and where the public key comes from', () => {
+    assert.match(readme, /rezwxgyjnpwvcpredsfj/);
+    assert.match(readme, /sb_publishable_/);
+    assert.match(readme, /Publishable key/);
+    assert.match(readme, /check:live/);
   });
 
   test('lists free HTTPS hosting options with real steps', () => {
@@ -170,13 +188,63 @@ describe('project wiring', () => {
     assert.match(pkg.scripts.serve, /serve\.mjs/);
   });
 
-  test('the shipped config still holds placeholders', () => {
+  test('the shipped config holds the real project URL and a PUBLIC key', () => {
     const config = read('config.js');
-    assert.match(config, /REPLACE_WITH_YOUR_SUPABASE_PROJECT_URL/);
-    assert.match(config, /REPLACE_WITH_YOUR_SUPABASE_ANON_PUBLIC_KEY/);
+    // Regression: the placeholders used to ship, which made the deployed site
+    // render "THIS PAGE IS NOT CONFIGURED YET".
+    assert.equal(config.includes('REPLACE_WITH_YOUR_SUPABASE_PROJECT_URL'), false, 'supabaseUrl is still a placeholder');
+    assert.equal(config.includes('REPLACE_WITH_YOUR_SUPABASE_ANON_PUBLIC_KEY'), false, 'supabaseAnonKey is still a placeholder');
+    assert.match(config, /supabaseUrl: 'https:\/\/[a-z0-9]{20}\.supabase\.co'/);
+    assert.match(config, /supabaseAnonKey: 'sb_publishable_[A-Za-z0-9_-]{20,}'/);
+    // Nothing privileged may ever be committed here.
+    assert.equal(/sb_secret_[A-Za-z0-9_-]{20,}/i.test(config), false, 'a secret key was committed');
+    assert.equal(/service[_-]?role/i.test(withoutComments(config)), false, 'service_role material was committed');
     assert.match(config, /minPasswordLength: 6/);
     assert.match(config, /appScheme: 'tablemaster25'/);
     assert.match(config, /appHost: 'auth-callback'/);
+  });
+
+  test('the shipped config passes the website\'s own validator', () => {
+    const validated = validateConfig({
+      supabaseUrl: SITE_CONFIG.supabaseUrl,
+      supabaseAnonKey: SITE_CONFIG.supabaseAnonKey,
+    });
+    assert.equal(validated.ok, true, validated.problem);
+    assert.equal(validated.normalized, 'https://rezwxgyjnpwvcpredsfj.supabase.co');
+    assert.equal(publicKeyKind(SITE_CONFIG.supabaseAnonKey), 'publishable');
+  });
+
+  test('the deployed site no longer renders "THIS PAGE IS NOT CONFIGURED YET"', () => {
+    // Regression for the reported Cloudflare Pages symptom: a plain visit with the
+    // shipped config must produce the real pending page, not the configuration error.
+    const validated = validateConfig(SITE_CONFIG);
+    assert.equal(validated.ok, true, validated.problem);
+    const view = planAuthFlow({
+      // the real deployed origin, parsed by the same parser the site uses
+      callback: parseAuthRedirect('https://table-master-25-auth.pages.dev/'),
+      configOk: validated.ok,
+      configProblem: validated.problem,
+    });
+    assert.notEqual(view.page, Page.NOT_CONFIGURED);
+    assert.notEqual(view.heading, 'THIS PAGE IS NOT CONFIGURED YET');
+    assert.equal(view.page, Page.PENDING, 'a plain visit should show the verification-pending page');
+  });
+
+  test('the placeholder config still produces the honest "not configured" page', () => {
+    const broken = validateConfig({
+      supabaseUrl: 'REPLACE_WITH_YOUR_SUPABASE_PROJECT_URL',
+      supabaseAnonKey: 'REPLACE_WITH_YOUR_SUPABASE_ANON_PUBLIC_KEY',
+    });
+    assert.equal(broken.ok, false);
+    assert.match(broken.problem, /The Supabase project URL is not configured on this site yet\./);
+    const view = planAuthFlow({
+      // the real deployed origin, parsed by the same parser the site uses
+      callback: parseAuthRedirect('https://table-master-25-auth.pages.dev/'),
+      configOk: broken.ok,
+      configProblem: broken.problem,
+    });
+    assert.equal(view.page, Page.NOT_CONFIGURED);
+    assert.equal(view.heading, 'THIS PAGE IS NOT CONFIGURED YET');
   });
 
   test('the static security gate passes', () => {

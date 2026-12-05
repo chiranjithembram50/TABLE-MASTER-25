@@ -152,3 +152,32 @@ jobs:
           done
           echo "::notice::WEBSITE PREVIEW all pages and assets served HTTP 200 with branding"
           kill "$SERVER_PID" 2>/dev/null || true
+
+      - name: Verify The Public Config Against The Live Supabase Project
+        shell: bash
+        run: |
+          set -o pipefail
+          # Read-only probes: GET /auth/v1/health, GET /auth/v1/settings (does the
+          # published public key get accepted?) and POST /auth/v1/verify with an
+          # invalid token hash (must be refused). No user is created and no email
+          # is sent. The script never prints the key itself.
+          set +e
+          node web/scripts/check-live-config.mjs | tee live-config-output.log
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$STATUS" = "1" ]; then
+            sed 's/^/::error::/' live-config-output.log
+            echo "::error::The published Supabase configuration was rejected by the live project"
+            exit 1
+          elif [ "$STATUS" = "2" ]; then
+            echo "::warning::The live Supabase project could not be reached from this runner; local configuration validation passed"
+            echo "::notice::LIVE SUPABASE CONFIG local validation passed, project unreachable from CI"
+          else
+            echo "::notice::LIVE SUPABASE CONFIG project reachable and the published public key was accepted by /auth/v1/settings"
+          fi
+          {
+            echo "### Live Supabase configuration check"
+            echo '```'
+            cat live-config-output.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -93,28 +93,51 @@ site sends.
 
 ---
 
-## 3. Configure the site (2 values)
+## 3. Configure the site (2 values) — already done for this project
 
-Edit **`web/config.js`**:
+**`web/config.js`** holds the real, public configuration for the existing
+**TABLE-MASTER-25** Supabase project:
 
-```js
-supabaseUrl: 'https://YOUR_PROJECT_REF.supabase.co',   // Project Settings → API → Project URL
-supabaseAnonKey: 'eyJhbGci…',                          // Project Settings → API → anon public
-```
+| Property | Value committed | Where it comes from |
+| --- | --- | --- |
+| `supabaseUrl` | `https://rezwxgyjnpwvcpredsfj.supabase.co` | Dashboard → Project Settings → General → *Project URL* |
+| `supabaseAnonKey` | `sb_publishable_L2TWD8Z1YuVatUWLwBK0Kw_k8KQOlfR` | Dashboard → Project Settings → API Keys → **Publishable key** |
+| `minPasswordLength` | `6` | Dashboard → Authentication → Policies → *Minimum password length* |
 
-or generate it in CI:
+Both committed values are **public by design**. A Supabase publishable key (like
+the legacy anon JWT) exists to be embedded in browser code; every privileged
+operation stays behind Row Level Security and `is_current_user_admin()` in
+`supabase/migrations`. The legacy anon JWT (which starts with `eyJ`) is accepted
+too — `publicKeyKind()` in `auth-core.js` classifies either.
+
+What must **never** be committed here, and is blocked by CI if it is:
+
+* the secret key (`sb_secret_…`) or the legacy `service_role` JWT
+* the database password / connection string, SMTP credentials
+* Google or Facebook client secrets, or any player access token
+
+`web/scripts/check-site.mjs` fails the build on any of those, and `validateConfig()`
+refuses to start the page if it is handed a privileged key. A URL that ends in
+`/rest/v1` or `/auth/v1` is normalised automatically (the same PGRST125 trap the
+Android app had).
+
+To rotate the key or point the site at another project:
 
 ```bash
-node web/scripts/write-config.mjs "$SUPABASE_URL" "$SUPABASE_ANON_KEY"
+cd web
+npm run configure -- "https://<project-ref>.supabase.co" "sb_publishable_..."
+npm run check:live        # read-only probes against the live project
 ```
 
-The script refuses a `service_role`-looking value. A URL that ends in `/rest/v1`
-or `/auth/v1` is normalised automatically (the same PGRST125 trap the Android app
-had). Until these two values are set, the page shows **"THIS PAGE IS NOT
-CONFIGURED YET"** instead of pretending to work.
+`write-config.mjs` rejects a secret key and is idempotent. `check-live-config.mjs`
+calls `GET /auth/v1/health`, `GET /auth/v1/settings` (does the project accept the
+published key?) and `POST /auth/v1/verify` with an invalid token hash (it must be
+refused). It creates no user, sends no email, and never prints the key.
 
-`minPasswordLength` must match Supabase → Authentication → Policies → *Minimum
-password length* (GoTrue default 6, same as the app).
+> Until both values are set the page shows **"THIS PAGE IS NOT CONFIGURED YET"**.
+> That is exactly what the deployed site showed while `config.js` still shipped the
+> `REPLACE_WITH_…` placeholders; `web/tests/site-config.test.mjs` pins the
+> regression so it cannot come back.
 
 ---
 
@@ -122,6 +145,25 @@ password length* (GoTrue default 6, same as the app).
 
 All of this is in the **existing** Supabase project. No new project, no new
 database, no migration is required for authentication.
+
+**Read back from the live project (`rezwxgyjnpwvcpredsfj`, region ap-northeast-1,
+status ACTIVE_HEALTHY) — these are already correct and needed no change:**
+
+| Setting | Live value | Needed by |
+| --- | --- | --- |
+| *Site URL* | `https://table-master-25-auth.pages.dev` | where `/auth/v1/verify` redirects when `redirect_to` is absent |
+| *Redirect URLs* | `https://table-master-25-auth.pages.dev`, `tablemaster25://auth-callback` | the website **and** the app hand-off / OAuth |
+| *Enable Email provider* | ON | sign-up and recovery by email |
+| *Confirm email* (`mailer_autoconfirm`) | OFF ⇒ confirmation email **required** | the whole verification flow |
+| *Minimum password length* | `6` | matches `config.js` and the app |
+| *OTP expiry* (`mailer_otp_exp`) | `3600` s = **1 hour** | the email copy says "valid for 1 hour" |
+| *Secure email change* | ON | both addresses must confirm (`change-email.html`) |
+| Custom SMTP | configured (Gmail, port 587, sender "TABLE MASTER 25") | real delivery instead of the rate-limited built-in mailer |
+| Google / Facebook providers | **OFF** (no client IDs) | the app's OAuth code is untouched, but social sign-in stays unavailable until credentials are added |
+| *Email Templates* | still the **Supabase defaults** | the branded templates in §5 must be pasted in by hand |
+
+The subsections below document each setting for future reference; nothing in them
+needs changing today except the email templates (§5).
 
 ### 4.1 Authentication → URL Configuration
 
@@ -204,8 +246,9 @@ Rules that were verified against the Supabase Auth source before writing them:
 * The button **must** use `{{ .ConfirmationURL }}`. Do not hand-build a URL from
   `.RedirectTo`: Supabase renders templates with `html/template` and generates the
   correct, single-use verification link itself.
-* If you change *OTP expiry* in the dashboard, update the "valid for 24 hours"
-  sentence in the templates (GoTrue's default is 86400 seconds = 24 hours).
+* The templates say the button is "valid for 1 hour" because this project's
+  *Authentication → OTP expiry* is **3600 seconds**. GoTrue's default is 86400 s
+  (24 hours); if you change the setting, update that sentence in all three files.
 * `npm run check` fails the build if a template uses an unsupported variable,
   exposes `.SiteURL`, or mentions `supabase.co` in visible HTML.
 
@@ -228,10 +271,25 @@ that `index.html` sits at the domain root. Do not upload `web/tests/` or
    two values stored as Netlify environment variables).
 4. Deploy → copy the `https://<site>.netlify.app` URL.
 
-*Cloudflare Pages*
+*Cloudflare Pages* — **this is how the site is actually deployed**
 1. dash.cloudflare.com → **Workers & Pages → Create → Pages → Connect to Git**.
-2. Build command: *(empty)* · Output directory: `web`.
-3. Deploy → copy the `https://<project>.pages.dev` URL.
+2. Build command: *(empty)* · Output directory: **`web`** · Framework preset: *None*.
+   There is no build step: the site is plain HTML/CSS/ES modules, so Pages publishes
+   `web/` as-is and `index.html` lands at the domain root.
+3. Production branch: **`arena/dbf0ce98-table-master-25`**. Verified two ways — the
+   live origin serves files that exist only on that branch
+   (`/email-templates/README.md`), and `main` contains no `web/` folder at all, so
+   it cannot be the source of the deployment.
+4. Live URL: **https://table-master-25-auth.pages.dev**. Every push to the
+   production branch redeploys automatically (about a minute). Watch it under
+   Pages → *table-master-25-auth* → **Deployments**; the commit SHA is shown there.
+5. Because `config.js` is committed with the real public values, **no Cloudflare
+   environment variables are needed**. If you would rather keep the key out of Git,
+   set build command `npm run configure -- "$SUPABASE_URL" "$SUPABASE_PUBLIC_KEY"`
+   with both as Pages environment variables and commit the placeholder version
+   instead — but then the static gate must be told to accept placeholders.
+6. Direct upload (no Git) also works:
+   `npx wrangler pages deploy web --project-name=table-master-25-auth`.
 
 *GitHub Pages (free, but the site lives under a sub-path)*
 1. Repo → **Settings → Pages → Source: GitHub Actions** (or branch `main`, `/root`).
@@ -252,11 +310,16 @@ S3+CloudFront). The only hard requirement is **HTTPS on a domain you control**.
 4. Send yourself a test email from Supabase → Authentication → Email Templates →
    *Send test email*, click the button, and confirm the branded page appears.
 
-> **Status: this site is not deployed yet.** It is committed here as a complete,
-> deployment-ready website. Nothing below §6 has been executed against a live host,
-> and the Supabase redirects cannot be changed without dashboard access, so no
-> real email verification or password reset has been performed end to end. Do not
-> treat the flows as live until the HTTPS origin exists and §6.1 is done.
+> **Status: deployed and configured; end-to-end email flows not yet proven.**
+> The site is live at <https://table-master-25-auth.pages.dev>, `web/config.js`
+> points at the real project with its public publishable key, and Supabase's Site
+> URL / Redirect URLs already name that origin plus `tablemaster25://auth-callback`.
+> What has **not** been done: the three branded email templates are still the
+> Supabase defaults (§5 — the connector API cannot write them, so they must be
+> pasted in the dashboard), and **no real verification or password-reset email has
+> been sent or clicked**. Until §6.1 steps 3–4 are completed with an actual inbox,
+> treat email verification and password reset as *unverified*, even though every
+> automated and simulated check passes.
 
 ---
 
@@ -286,7 +349,10 @@ npm test      # 222 unit tests: redirect parsing, error mapping, rate limiting,
               # one-time-use guard, endpoint/body/header contracts, page planning,
               # email-template variables/branding/mobile layout/GoTrue redirect chain,
               # and app-vs-email copy consistency
-npm run check # static security gate (secrets, template variables, asset paths)
+npm run check # static security gate (secrets, public-key rules, template variables)
+npm run check:live         # read-only probes against the LIVE Supabase project
+npm run check:live:offline # same, but local validation only (no network)
+npm run configure -- "<project url>" "<public key>"   # rewrite web/config.js
 npm run serve # http://localhost:4173 — prints a preview URL for every page
 ```
 
@@ -318,9 +384,10 @@ web/
 ├── assets/js/site.js              DOM controller
 ├── email-templates/               3 paste-ready Supabase email templates
 │   └── README.md                  paste-in guide: slot, subject, variables, fixes
+├── scripts/check-live-config.mjs  verifies the public config against the live project
 ├── scripts/check-site.mjs         static security gate (CI)
 ├── scripts/email-preview.mjs      renders the templates with sample values
 ├── scripts/serve.mjs              zero-dependency preview server
 ├── scripts/write-config.mjs       CI-friendly config generator
-└── tests/                         node --test unit + integrity tests
+└── tests/                         node --test unit, integrity, config + render tests
 ```

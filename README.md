@@ -55,7 +55,7 @@ Configure these in **GitHub Repository → Settings → Secrets and variables �
 | --- | --- | --- |
 | `SUPABASE_URL` | Online Auth & Multiplayer | Supabase Project URL (`https://<ref>.supabase.co`) |
 | `SUPABASE_ANON_KEY` | Online Auth & Multiplayer | Supabase public `anon` key (**never** use `service_role`) |
-| `SUPABASE_AUTH_SITE_URL` | Email verification & password reset | Public HTTPS origin of the account-verification website (`web/`). Optional: when empty, recovery emails use the Supabase **Site URL** |
+| `SUPABASE_AUTH_SITE_URL` | Email verification & password reset | Public HTTPS origin of the account-verification website (`web/`) — set it to `https://table-master-25-auth.pages.dev`. Optional: when empty, recovery emails fall back to the Supabase **Site URL**, which is already that same origin |
 | `KEYSTORE_BASE64` | Signed Release APK | Base64-encoded `.jks` keystore |
 | `KEYSTORE_PASSWORD` | Signed Release APK | Keystore password |
 | `KEY_ALIAS` | Signed Release APK | Signing key alias |
@@ -69,6 +69,13 @@ Email verification and password reset open a **branded TABLE MASTER 25 page**, n
 Supabase-branded page or a bare error. The site is static (no build step, no server, no
 secrets) and lives in [`web/`](web/README.md).
 
+**Live:** <https://table-master-25-auth.pages.dev> (Cloudflare Pages, output directory
+`web`, production branch `arena/dbf0ce98-table-master-25` — every push redeploys).
+It is configured for the existing Supabase project `rezwxgyjnpwvcpredsfj`
+(`https://rezwxgyjnpwvcpredsfj.supabase.co`) using that project's **public publishable
+key**. No secret key, database password, SMTP credential or OAuth secret is stored in
+this repository, and `web/scripts/check-site.mjs` fails CI if one is ever committed.
+
 | Page | Shown when |
 | --- | --- |
 | **EMAIL VERIFIED SUCCESSFULLY** | the confirmation link was valid → *OPEN TABLE MASTER 25* |
@@ -77,21 +84,26 @@ secrets) and lives in [`web/`](web/README.md).
 | **Verification pending** | a plain visit → *resend verification email* (rate limited) and *return to sign in* |
 
 **Setup (full step-by-step in [`web/README.md`](web/README.md)):**
-1. Put the project URL and the **public anon key** into `web/config.js`.
-2. Deploy `web/` to any free static **HTTPS** host (Cloudflare Pages, Netlify, GitHub Pages).
-3. Supabase → **Authentication → URL Configuration**: *Site URL* = the deployed origin,
-   *Redirect URLs* = the deployed origin **and** `tablemaster25://auth-callback`.
-4. Supabase → **Authentication → Email Templates**: paste each of the three complete
-   HTML documents in [`web/email-templates/`](web/email-templates/README.md) into its slot —
-   `confirm-email.html` → *Confirm signup*, `reset-password.html` → *Reset password*,
-   `change-email.html` → *Confirm email change* — with the subject lines listed there.
+1. ✅ **Done** — `web/config.js` holds the project URL and the public publishable key.
+2. ✅ **Done** — deployed to Cloudflare Pages at the origin above.
+3. ✅ **Done** — Supabase *Site URL* = `https://table-master-25-auth.pages.dev` and
+   *Redirect URLs* = that origin **and** `tablemaster25://auth-callback`.
+4. ⬜ **Manual step left** — Supabase → **Authentication → Email Templates**: paste each of the
+   three complete HTML documents in [`web/email-templates/`](web/email-templates/README.md) into
+   its slot (`confirm-email.html` → *Confirm signup*, `reset-password.html` → *Reset password*,
+   `change-email.html` → *Confirm email change*) with the subject lines listed there. The project
+   still has Supabase's **default** templates; the Management API used here cannot write them.
    Review them first with `cd web && npm run serve` → `/email-preview`.
-5. Supabase → **Authentication → Providers → Email**: keep **Confirm email** ON; add real SMTP
-   for production delivery (the built-in mailer is rate-limited).
+5. ✅ **Done** — Email provider ON with **Confirm email** required, minimum password length 6,
+   and custom SMTP configured for real delivery. Google/Facebook providers are currently **OFF**
+   in that project (the app's OAuth code is untouched and keeps working once credentials are added).
 
-The website is **not deployed yet**: it ships here deployment-ready, and real end-to-end email
-tests need a live HTTPS origin plus dashboard access. The app keeps working without it — recovery
-emails then use the Supabase Site URL — and cloud accounts remain optional for offline play.
+`cd web && npm run check:live` re-verifies the published configuration against the live project
+(read-only: health, whether the public key is accepted, and that an invalid token is refused).
+
+**Not yet proven:** no real verification or password-reset email has been sent and clicked, so
+steps 4 and the end-to-end checklist in [`web/tests/README.md`](web/tests/README.md) remain open.
+Cloud accounts stay optional — the app plays fully offline either way.
 
 ---
 
@@ -99,7 +111,7 @@ emails then use the Supabase Site URL — and cloud accounts remain optional for
 
 - **`.github/workflows/android-build.yml`**: Runs unit tests (`testDebugUnitTest`), builds & validates `app-debug.apk` on every push/PR to `main` and `develop`, and also builds a signed release APK if signing secrets exist.
 - **`.github/workflows/android-release.yml`**: Dedicated signed release APK workflow triggered by version tags (`v*.*.*`) or manual dispatch.
-- **`.github/workflows/web-tests.yml`**: Static security gate (no secrets, only supported email-template variables, no project URL in emails, relative asset paths), 222 `node --test` website tests, and a preview-server smoke test of every page plus the three rendered email templates.
+- **`.github/workflows/web-tests.yml`**: Static security gate (no secrets, only a public publishable/anon key in `config.js`, only supported email-template variables, no project URL in emails, relative asset paths), 254 `node --test` website tests, a preview-server smoke test of every page plus the three rendered email templates, and a read-only check that the live Supabase project accepts the published public key.
 - **Troubleshooting**:
   - *App shows "Backend offline"*: Add `SUPABASE_URL` & `SUPABASE_ANON_KEY` in GitHub Secrets and re-run the build. Players are never asked for these values; an administrator can still apply a temporary override in **Admin Portal → Admin Settings** (backend-verified admin role required).
   - *Verification or reset email opens an error page*: check **Site URL** / **Redirect URLs** (§Account Verification Website) — Supabase only redirects to allowlisted origins and otherwise falls back to Site URL.

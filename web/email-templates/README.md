@@ -107,9 +107,11 @@ field, so printing them would only invite phishing), `{{ .RedirectTo }}`,
   below 11px.
 - **Light colour-scheme pinned** (`color-scheme`/`supported-color-schemes`) so dark
   mode clients do not invert the brand colours.
-- Copy states the link **works once** and is **valid for 24 hours** (GoTrue's
-  default OTP expiry is 86400 s). If you change *Authentication → OTP expiry*,
-  update that sentence in all three files.
+- Copy states the link **works once** and is **valid for 1 hour**, because this
+  project's *Authentication → OTP expiry* is **3600 seconds** (GoTrue's default is
+  86400 s = 24 hours). If you change the setting, update that sentence in all three
+  files and the pinned assertions in `tests/email-templates.test.mjs` /
+  `tests/site-integrity.test.mjs`.
 
 ## Security rules for these files
 

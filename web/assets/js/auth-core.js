@@ -676,10 +676,39 @@ export function jwtRoleClaim(key) {
   }
 }
 
-/** True when a key is anything other than a public anon/authenticated JWT. */
+/**
+ * True when a key is anything other than a PUBLIC key.
+ *
+ * Supabase projects can carry two key styles, and both must be classified:
+ *   • new style — `sb_publishable_...` (public) and `sb_secret_...` (privileged)
+ *   • legacy    — JWTs, whose `role` claim is `anon` (public) or `service_role`
+ * The legacy check alone cannot catch a secret key from the new system, because
+ * those are not JWTs, so the shape is inspected first.
+ */
 export function isPrivilegedKey(key) {
-  const role = jwtRoleClaim(key);
+  const value = String(key || '').trim();
+  if (/^sb_secret_/i.test(value)) return true;
+  if (/service[_-]?role/i.test(value)) return true;
+  const role = jwtRoleClaim(value);
   return Boolean(role) && role !== 'anon' && role !== 'authenticated';
+}
+
+/**
+ * Names the kind of key a value is, so configuration errors can be explained and
+ * so the static gate can prove only public keys are ever committed.
+ * @returns {'publishable'|'legacy-anon'|'secret'|'privileged-jwt'|'opaque'|'missing'}
+ */
+export function publicKeyKind(key) {
+  const value = String(key || '').trim();
+  if (!value) return 'missing';
+  if (/^sb_publishable_/i.test(value)) return 'publishable';
+  if (/^sb_secret_/i.test(value)) return 'secret';
+  if (value.startsWith('eyJ')) {
+    const role = jwtRoleClaim(value);
+    if (role === 'anon' || role === 'authenticated') return 'legacy-anon';
+    return role ? 'privileged-jwt' : 'opaque';
+  }
+  return 'opaque';
 }
 
 /**
@@ -705,10 +734,13 @@ export function validateConfig(config) {
     return { ok: false, normalized, problem: 'The Supabase anon (public) key is not configured on this site yet.' };
   }
   if (isPrivilegedKey(anonKey)) {
+    const role = jwtRoleClaim(anonKey);
     return {
       ok: false,
       normalized,
-      problem: `Refusing to start: that key has the privileged role "${jwtRoleClaim(anonKey)}". A static website may only ever hold the public anon key.`,
+      problem: role
+        ? `Refusing to start: that key has the privileged role "${role}". A static website may only ever hold the public anon key.`
+        : 'Refusing to start: that is a privileged secret key, not a public one. A static website may only ever hold the publishable or anon key.',
     };
   }
   if (anonKey.length < 20) {

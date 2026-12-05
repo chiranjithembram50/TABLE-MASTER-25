@@ -12,6 +12,8 @@
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
+
+import { publicKeyKind } from '../assets/js/auth-core.js';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,25 +31,39 @@ if (!supabaseUrl.trim() || !supabaseAnonKey.trim()) {
   fail('usage: node web/scripts/write-config.mjs "<supabase project url>" "<supabase anon public key>" [minPasswordLength]');
 }
 
-if (/service_role|service-role/i.test(supabaseAnonKey)) {
-  fail('that value looks like a service_role key. A secret key must never be placed in a public website.');
+const key = supabaseAnonKey.trim();
+if (/service_role|service-role/i.test(key) || /^sb_secret_/i.test(key)) {
+  fail('that is a SECRET key (service_role / sb_secret_). A secret key must never be placed in a public website.');
 }
-if (!supabaseAnonKey.trim().startsWith('eyJ')) {
-  fail('the anon public key should be a JWT starting with "eyJ". Check Supabase Dashboard → Project Settings → API.');
+const kind = publicKeyKind(key);
+if (kind !== 'publishable' && kind !== 'legacy-anon') {
+  fail(
+    `that value is not a public key (detected: "${kind}"). Copy the "publishable" key ` +
+      '(sb_publishable_...) or the legacy anon JWT from Supabase Dashboard → Project Settings → API Keys.',
+  );
 }
 
 const original = readFileSync(configFile, 'utf8');
 let updated = original
   .replace(/supabaseUrl:\s*'[^']*'/, `supabaseUrl: '${supabaseUrl.trim()}'`)
-  .replace(/supabaseAnonKey:\s*'[^']*'/, `supabaseAnonKey: '${supabaseAnonKey.trim()}'`);
+  .replace(/supabaseAnonKey:\s*'[^']*'/, `supabaseAnonKey: '${key}'`);
 
 if (minPasswordLength.trim() && /^\d+$/.test(minPasswordLength.trim())) {
   updated = updated.replace(/minPasswordLength:\s*\d+/, `minPasswordLength: ${Number(minPasswordLength.trim())}`);
 }
 
-if (updated === original) {
+const hasExpectedFields =
+  /supabaseUrl:\s*'[^']*'/.test(original) && /supabaseAnonKey:\s*'[^']*'/.test(original);
+if (!hasExpectedFields) {
   fail('config.js does not contain the expected supabaseUrl / supabaseAnonKey fields.');
 }
 
-writeFileSync(configFile, updated, 'utf8');
-console.log(`write-config: wrote project URL ${supabaseUrl.trim()} and anon key (${supabaseAnonKey.trim().length} chars) to web/config.js`);
+if (updated === original) {
+  console.log('write-config: config.js already holds exactly these values — nothing to change.');
+} else {
+  writeFileSync(configFile, updated, 'utf8');
+}
+console.log(
+  `write-config: project URL ${supabaseUrl.trim()} with a public ${publicKeyKind(key)} key ` +
+    `(${key.length} chars) is now in web/config.js`,
+);

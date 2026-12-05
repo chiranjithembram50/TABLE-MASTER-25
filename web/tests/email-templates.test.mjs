@@ -162,7 +162,8 @@ describe('TABLE MASTER 25 branding, logo and colours', () => {
     });
 
     test(`${template.file} states expiry, single use and the anti-phishing note`, () => {
-      assert.match(html, /24 hours/);
+      // This project's OTP expiry is 3600 s, so the copy must say 1 hour (visible text only).
+      assert.match(visible(html), /valid for 1 hour/);
       assert.match(html, /works once/i);
       assert.match(html, /never ask for your password/i);
     });
