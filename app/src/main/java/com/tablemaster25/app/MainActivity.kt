@@ -1,0 +1,184 @@
+package com.tablemaster25.app
+
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.tablemaster25.app.domain.model.GameModeId
+import com.tablemaster25.app.ui.AppViewModel
+import com.tablemaster25.app.ui.components.ConfettiBurstOverlay
+import com.tablemaster25.app.ui.screens.*
+import com.tablemaster25.app.ui.theme.TableMasterTheme
+
+class MainActivity : AppCompatActivity() {
+
+    private val viewModel: AppViewModel by viewModels {
+        AppViewModel.Factory(application as TableMasterApp)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val deepLinkRoomCode = intent?.data?.lastPathSegment.orEmpty()
+
+        setContent {
+            val state by viewModel.uiState.collectAsState()
+            val navController = rememberNavController()
+            val snackbarHostState = remember { SnackbarHostState() }
+
+            LaunchedEffect(state.bannerNotification) {
+                val msg = state.bannerNotification ?: return@LaunchedEffect
+                snackbarHostState.showSnackbar(msg)
+                viewModel.clearBanner()
+            }
+
+            TableMasterTheme(
+                themeMode = state.settings.themeMode,
+                themeSkinId = state.profile.themeId
+            ) {
+                val startDest = if (state.profile.onboardingCompleted) {
+                    AppRoute.Dashboard.route
+                } else {
+                    AppRoute.Onboarding.route
+                }
+
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = startDest
+                        ) {
+                            composable(AppRoute.Onboarding.route) {
+                                OnboardingScreen(
+                                    vm = viewModel,
+                                    onDone = {
+                                        navController.navigate(AppRoute.Dashboard.route) {
+                                            popUpTo(AppRoute.Onboarding.route) { inclusive = true }
+                                        }
+                                    }
+                                )
+                            }
+                            composable(AppRoute.Dashboard.route) {
+                                DashboardScreen(
+                                    state = state,
+                                    onNavigate = { route -> navController.navigate(route) }
+                                )
+                            }
+                            composable(AppRoute.LearnTables.route) {
+                                LearnTablesScreen(
+                                    state = state,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.DailyMission.route) {
+                                DailyMissionScreen(
+                                    state = state,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.PlayGames.route) {
+                                PlayGamesHubScreen(
+                                    state = state,
+                                    onSelectMode = { mode ->
+                                        navController.navigate(AppRoute.GameSession(mode.name).route)
+                                    },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable("game_session/{modeId}") { backStackEntry ->
+                                val modeName = backStackEntry.arguments?.getString("modeId") ?: GameModeId.BALLOON_POP.name
+                                val mode = runCatching { GameModeId.valueOf(modeName) }.getOrDefault(GameModeId.BALLOON_POP)
+                                GameSessionRouter(
+                                    modeId = mode,
+                                    state = state,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.PhoneUnlock.route) {
+                                PhoneUnlockScreen(
+                                    state = state,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.OnlineCompetition.route) {
+                                OnlineCompetitionScreen(
+                                    state = state,
+                                    vm = viewModel,
+                                    initialRoomCode = deepLinkRoomCode,
+                                    onOpenSettings = { navController.navigate(AppRoute.ProfileSettings.route) },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.FriendsChallenge.route) {
+                                FriendsChallengeScreen(
+                                    state = state,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.Leaderboard.route) {
+                                LeaderboardScreen(
+                                    state = state,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.MyProgress.route) {
+                                MyProgressScreen(
+                                    state = state,
+                                    onOpenDailyMission = { navController.navigate(AppRoute.DailyMission.route) },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.AchievementsShop.route) {
+                                AchievementsShopScreen(
+                                    state = state,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.ProfileSettings.route) {
+                                ProfileSettingsScreen(
+                                    state = state,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+
+                        ConfettiBurstOverlay(triggerKey = state.confettiTrigger)
+                    }
+                }
+            }
+        }
+    }
+}
