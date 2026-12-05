@@ -21,7 +21,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -79,15 +79,20 @@ jobs:
           retention-days: 30
 
       - name: Build Signed Release APK (if signing secrets configured)
-        if: github.event_name != 'pull_request' && secrets.KEYSTORE_BASE64 != ''
+        if: github.event_name != 'pull_request'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > release-keystore.jks
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Signing secrets not configured; skipping release APK on CI."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
           export KEYSTORE_PATH="$(pwd)/release-keystore.jks"
           ./gradlew assembleRelease --stacktrace --console=plain
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
@@ -98,12 +103,12 @@ jobs:
           rm -f release-keystore.jks
 
       - name: Upload Release APK Artifact (if built)
-        if: github.event_name != 'pull_request' && secrets.KEYSTORE_BASE64 != ''
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: TABLE-MASTER-25-Release-APK
           path: release-output/app-release.apk
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
 
       - name: Publish Build Summary
