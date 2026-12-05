@@ -18,7 +18,7 @@ In your Supabase Dashboard → **SQL Editor**, run the files in order:
 3. `supabase/migrations/003_seed_data.sql`
 4. `supabase/migrations/004_scalability_optimization.sql`
 5. `supabase/migrations/005_admin_monitoring.sql`
-6. `supabase/migrations/006_admin_user_game_management.sql` (admin user & game management RPCs; locks `users.email` / `users.role` away from clients)
+6. `supabase/migrations/006_admin_user_game_management.sql` (admin user & game management RPCs; closes the player self-promotion hole on `public.users`; locks `users.email` / `users.role` away from clients; adds participant checks to `submit_match_answer` / `finalize_match`)
 
 To promote your own account to Admin for the in-app **Admin Backend Monitor**:
 ```sql
@@ -52,4 +52,9 @@ That is all — the APK reads both values from `BuildConfig` (injected by Gradle
   SELECT column_name FROM information_schema.column_privileges
    WHERE table_name = 'users' AND grantee = 'authenticated' AND privilege_type = 'SELECT';
   -- expected: id, player_code, created_at (email and role are NOT readable by clients)
+
+  -- Self-promotion must fail (run while logged in as a normal player in the app, or as role authenticated):
+  -- PATCH /rest/v1/users?id=eq.<your-id>  {"role":"admin"}   ->  permission denied
   ```
+- Reproducible offline audit of all of the above (local PostgreSQL, Supabase roles emulated):
+  `python3 supabase/audit/run_local_rls_audit.py`  (requires `pip install pgserver`)

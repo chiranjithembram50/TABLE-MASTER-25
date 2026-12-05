@@ -47,7 +47,7 @@ See [supabase/SETUP.md](supabase/SETUP.md) and run the SQL migrations in order:
 3. `supabase/migrations/003_seed_data.sql`
 4. `supabase/migrations/004_scalability_optimization.sql`
 5. `supabase/migrations/005_admin_monitoring.sql` (admin role, telemetry, admin metrics RPC)
-6. `supabase/migrations/006_admin_user_game_management.sql` (admin user/game management RPCs + email/role privacy lock)
+6. `supabase/migrations/006_admin_user_game_management.sql` (admin user/game management RPCs; closes a player self-promotion hole on `public.users`; locks `email`/`role` away from clients; participant checks for `submit_match_answer` / `finalize_match`)
 
 ### Automatic backend connection (no in-app configuration)
 The Supabase **Project URL** and **anon public key** are injected at build time: GitHub Actions passes the
@@ -64,8 +64,15 @@ The CI workflow fails if the values are missing, and Gradle refuses to build wit
 | Admin (`role = admin`, verified by the `is_current_user_admin()` RPC) | Player dashboard **plus** Admin Panel: Database Monitoring (15 metrics), User Management, Game Management, Admin Reports, Admin Settings (incl. emergency backend override for that device) |
 
 Admin routes render an *Admin access only* screen unless the backend confirmed the role in the current
-session, and every admin RPC is additionally guarded server-side (SECURITY DEFINER + role check). Players
-cannot promote themselves: `UPDATE (role)` on `public.users` is revoked from `authenticated`/`anon`.
+session, and every admin RPC is additionally guarded server-side (SECURITY DEFINER + role check).
+
+### Database security audit (reproducible)
+`python3 supabase/audit/run_local_rls_audit.py` spins up a throw-away local PostgreSQL (`pip install pgserver`),
+emulates the Supabase roles (`anon`, `authenticated`, `auth.uid()`), applies migrations 001–006 and runs 55
+assertions from the perspective of real roles: RLS on every table, players cannot self-promote, cannot read
+other users' emails/roles, cannot write foreign rows, cannot read answer keys / telemetry, cannot submit or
+finalize matches they are not part of; admins can list/promote/demote users but never their own role and never
+the last admin. All 55 pass with this revision.
 
 ### GitHub Secrets
 Configure these in **GitHub Repository → Settings → Secrets and variables → Actions**:
