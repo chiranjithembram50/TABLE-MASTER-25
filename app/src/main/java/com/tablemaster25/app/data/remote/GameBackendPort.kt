@@ -14,6 +14,16 @@ interface GameBackendPort {
     val realtimeEvents: SharedFlow<String>
     val isRealtimeConnected: StateFlow<Boolean>
 
+    /**
+     * The authoritative room snapshot, always re-read from the server. Screens must gate on THIS,
+     * not on the response of the RPC that created or joined the room: that response is stale the
+     * moment the host starts the match, which is why only one phone used to start.
+     */
+    val roomState: StateFlow<RoomStateDto?>
+
+    /** Typed room/player/match changes for the open room, filtered to that room only. */
+    val roomChanges: SharedFlow<RoomChange>
+
     fun updateRuntimeConfig(url: String, anonKey: String)
     fun isSignedIn(): Boolean
     fun getUserId(): String
@@ -67,8 +77,56 @@ interface GameBackendPort {
     suspend fun handleOAuthCallback(uri: String): Result<SupabaseSession>
 
     suspend fun joinOrCreateQuickMatch(mode: String, skillTier: Int): Result<QuickMatchResponse>
-    suspend fun createPrivateRoom(mode: String = "FRIEND_1V1"): Result<QuickMatchResponse>
+
+    /**
+     * Creates a private room and stores the shared game configuration with it.
+     *
+     * [gameMode] is restricted to the two real game types the app already ships: ONLY TABLE and
+     * BALLOON POP-UP. [balloonSpeed] is one of the five labelled levels and defaults to MEDIUM,
+     * which reproduces the single-player drift exactly. Both are locked by the server once the
+     * match has started.
+     */
+    suspend fun createPrivateRoom(
+        mode: String = "FRIEND_1V1",
+        gameMode: RoomGameMode = RoomGameMode.ONLY_TABLE,
+        balloonSpeed: BalloonSpeedLevel = BalloonSpeedLevel.MEDIUM
+    ): Result<QuickMatchResponse>
+
     suspend fun joinRoomByCode(roomCode: String): Result<QuickMatchResponse>
+
+    /**
+     * The single source of truth for one room: status, game mode, balloon speed, the server-issued
+     * start instant, the match id and the roster with every player's presence. Called when a room
+     * is opened, on every Realtime change, on reconnect and on resume.
+     */
+    suspend fun getRoomState(roomId: String): Result<RoomStateDto>
+
+    /**
+     * Starts the match. Host-only, atomic and idempotent server-side: two competing requests cannot
+     * both win, and a repeated request returns the same match instead of creating a second one or
+     * regenerating the questions.
+     */
+    suspend fun startMatch(roomId: String): Result<RoomStateDto>
+
+    /** Changes the room's game mode and balloon speed. Refused by the server once started. */
+    suspend fun setRoomGameMode(
+        roomId: String,
+        gameMode: RoomGameMode,
+        balloonSpeed: BalloonSpeedLevel
+    ): Result<RoomStateDto>
+
+    /**
+     * Reports that this player is still in the room and returns the current snapshot. The server
+     * promotes a missing player from DISCONNECTED to OFFLINE only after the grace period, so a
+     * single delayed event can never make an opponent look like they left.
+     */
+    suspend fun heartbeatRoom(roomId: String): Result<RoomStateDto>
+
+    /**
+     * Marks this player DISCONNECTED without removing them. Called when the room goes to the
+     * background, so the opponent sees "reconnecting" immediately rather than after a timeout.
+     */
+    suspend fun markRoomDisconnected(roomId: String): Result<Unit>
     suspend fun fetchMatchQuestions(matchId: String): Result<List<MatchQuestionDto>>
     suspend fun submitMatchAnswer(
         matchId: String,

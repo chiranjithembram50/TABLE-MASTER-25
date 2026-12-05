@@ -44,8 +44,94 @@ data class QuickMatchResponse(
     @SerialName("room_id") val roomId: String = "",
     @SerialName("room_code") val roomCode: String = "",
     @SerialName("match_id") val matchId: String? = null,
-    val status: String = "WAITING"
-)
+    val status: String = "WAITING",
+    /** Added by migration 008. Empty/absent when talking to an older backend. */
+    @SerialName("host_id") val hostId: String? = null,
+    @SerialName("is_host") val isHost: Boolean = false,
+    @SerialName("game_mode") val gameMode: String = "ONLY_TABLE",
+    @SerialName("balloon_speed") val balloonSpeed: Int = 3,
+    @SerialName("starts_at") val startsAt: String? = null
+) {
+    val gameModeEnum: RoomGameMode get() = RoomGameMode.fromWire(gameMode)
+    val balloonSpeedLevel: BalloonSpeedLevel get() = BalloonSpeedLevel.fromWire(balloonSpeed)
+}
+
+/**
+ * One row of a room roster, as returned inside [RoomStateDto].
+ *
+ * Carries only what another player is allowed to see: a display name, a score and presence. No
+ * email address and no account detail is ever part of a room payload.
+ */
+@Serializable
+data class RoomStatePlayerDto(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    val score: Int = 0,
+    @SerialName("correct_count") val correctCount: Int = 0,
+    @SerialName("question_index") val questionIndex: Int = 0,
+    @SerialName("is_connected") val isConnected: Boolean = true,
+    @SerialName("player_state") val playerState: String = "CONNECTED",
+    @SerialName("is_host") val isHost: Boolean = false,
+    @SerialName("is_self") val isSelf: Boolean = false
+) {
+    val presence: PlayerPresence get() = PlayerPresence.fromWire(playerState, isConnected)
+}
+
+/**
+ * The authoritative room snapshot returned by the `get_room_state` RPC (migration 008).
+ *
+ * This - not a remembered RPC response - is what decides whether a match has started. Both phones
+ * read the same row, so they cannot disagree. It is fetched when a room is opened, whenever a
+ * Realtime event arrives, whenever the socket reconnects, and on every heartbeat, which is how a
+ * delayed or missed event is recovered from instead of leaving a player on the waiting screen.
+ */
+@Serializable
+data class RoomStateDto(
+    @SerialName("room_id") val roomId: String = "",
+    @SerialName("room_code") val roomCode: String = "",
+    val status: String = "WAITING",
+    val mode: String = "FRIEND_1V1",
+    @SerialName("game_mode") val gameMode: String = "ONLY_TABLE",
+    @SerialName("balloon_speed") val balloonSpeed: Int = 3,
+    /** Server-authoritative start instant, ISO-8601 UTC. Null until the host starts the match. */
+    @SerialName("starts_at") val startsAt: String? = null,
+    /** The server's clock at the moment of the response; with [startsAt] it gives a skew-free delay. */
+    @SerialName("server_now") val serverNow: String? = null,
+    @SerialName("host_id") val hostId: String? = null,
+    @SerialName("is_host") val isHost: Boolean = false,
+    @SerialName("max_players") val maxPlayers: Int = 2,
+    @SerialName("current_players") val currentPlayers: Int = 0,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("offline_grace_seconds") val offlineGraceSeconds: Int = 45,
+    @SerialName("match_id") val matchId: String? = null,
+    @SerialName("match_status") val matchStatus: String? = null,
+    @SerialName("total_questions") val totalQuestions: Int = 20,
+    @SerialName("winner_id") val winnerId: String? = null,
+    @SerialName("result_reason") val resultReason: String? = null,
+    val players: List<RoomStatePlayerDto> = emptyList()
+) {
+    val gameModeEnum: RoomGameMode get() = RoomGameMode.fromWire(gameMode)
+    val balloonSpeedLevel: BalloonSpeedLevel get() = BalloonSpeedLevel.fromWire(balloonSpeed)
+
+    /** True once the host has started the match and a match row exists. */
+    val hasMatch: Boolean get() = !matchId.isNullOrBlank()
+
+    /**
+     * True when this phone may open the game screen: a match exists and the shared countdown has
+     * elapsed according to SERVER time, never according to this device's clock.
+     */
+    fun mayStartGame(atElapsedNanos: Long = MatchCountdown.monotonicNow()): Boolean {
+        if (!hasMatch) return false
+        val countdown = MatchCountdown.from(startsAt, serverNow, atElapsedNanos) ?: return true
+        return countdown.hasStarted(atElapsedNanos)
+    }
+
+    /** The countdown to render, or null while the room is still waiting for a start. */
+    fun countdown(atElapsedNanos: Long = MatchCountdown.monotonicNow()): MatchCountdown? =
+        MatchCountdown.from(startsAt, serverNow, atElapsedNanos)
+
+    fun selfId(): String = players.firstOrNull { it.isSelf }?.userId.orEmpty()
+}
 
 @Serializable
 data class MatchQuestionDto(
@@ -69,8 +155,16 @@ data class FinalizeMatchResponse(
     @SerialName("match_id") val matchId: String = "",
     @SerialName("winner_id") val winnerId: String? = null,
     @SerialName("winner_name") val winnerName: String? = null,
-    @SerialName("winner_score") val winnerScore: Int = 0
-)
+    @SerialName("winner_score") val winnerScore: Int = 0,
+    /** SCORE, FORFEIT or NO_WINNER. Added by migration 008; null against an older backend. */
+    @SerialName("result_reason") val resultReason: String? = null,
+    /** True when the match was already finalised, so this call changed nothing and paid nothing. */
+    @SerialName("already_final") val alreadyFinal: Boolean = false
+) {
+    /** True when the win came from the opponent leaving or going offline rather than from score. */
+    val isForfeit: Boolean get() = resultReason?.equals("FORFEIT", ignoreCase = true) == true
+    val isNoWinner: Boolean get() = resultReason?.equals("NO_WINNER", ignoreCase = true) == true
+}
 
 @Serializable
 data class OfflineSyncResponse(
@@ -88,8 +182,11 @@ data class RoomPlayerDto(
     val score: Int = 0,
     @SerialName("correct_count") val correctCount: Int = 0,
     @SerialName("current_question_index") val currentQuestionIndex: Int = 0,
-    @SerialName("is_connected") val isConnected: Boolean = true
-)
+    @SerialName("is_connected") val isConnected: Boolean = true,
+    @SerialName("player_state") val playerState: String = "CONNECTED"
+) {
+    val presence: PlayerPresence get() = PlayerPresence.fromWire(playerState, isConnected)
+}
 
 @Serializable
 data class LeaderboardEntryDto(

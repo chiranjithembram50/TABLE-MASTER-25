@@ -49,6 +49,8 @@ See [supabase/SETUP.md](supabase/SETUP.md) and run the SQL migrations in order:
 5. `supabase/migrations/005_admin_monitoring.sql` (admin role, backend-verified admin check, dashboard metrics RPC, telemetry)
 6. `supabase/migrations/006_fix_room_code_gen_random_bytes.sql` (room codes call `extensions.gen_random_bytes` — fixes **Create & Share Room** failing with `function gen_random_bytes(integer) does not exist`)
 7. `supabase/migrations/007_grant_reads_for_private_room_flow.sql` (`SELECT` on `multiplayer_players` + `user_profiles` for signed-in players, so the room lobby loads)
+8. `supabase/migrations/008_server_authoritative_match_start.sql` (server-authoritative match start: `game_mode`, `balloon_speed`, `starts_at`, `player_state`, `result_reason`, `start_match` / `get_room_state` / `set_room_game_mode` / `heartbeat_room` / `mark_room_disconnected`, one-ACTIVE-match-per-room index, `SELECT` on rooms + matches for signed-in players, rewritten leave/finalize with grace-period offline and win-by-forfeit)
+9. `supabase/migrations/009_realtime_replica_identity.sql` (`REPLICA IDENTITY FULL` on the three multiplayer tables, so Realtime can filter `DELETE` events by `room_id` and a player leaving is actually delivered)
 
 Then verify the private-room flow with `supabase/tests/private_room_flow.sql` in the SQL Editor — every row should report `PASS`. See [supabase/SETUP.md](supabase/SETUP.md) §2c and §4.
 

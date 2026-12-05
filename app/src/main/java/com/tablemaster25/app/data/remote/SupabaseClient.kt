@@ -83,6 +83,25 @@ class SupabaseClient(
     private val _isRealtimeConnected = MutableStateFlow(false)
     override val isRealtimeConnected: StateFlow<Boolean> = _isRealtimeConnected.asStateFlow()
 
+    /**
+     * The authoritative room snapshot, refreshed from the server - never remembered from the RPC
+     * response that created or joined the room. That remembered snapshot is exactly why only one
+     * phone used to start a match: create_private_room() returns match_id = null, and the host's
+     * screen kept showing that null forever because nothing ever re-read the room.
+     */
+    private val _roomState = MutableStateFlow<RoomStateDto?>(null)
+    override val roomState: StateFlow<RoomStateDto?> = _roomState.asStateFlow()
+
+    private val _roomChanges = MutableSharedFlow<RoomChange>(extraBufferCapacity = 32)
+    override val roomChanges: SharedFlow<RoomChange> = _roomChanges.asSharedFlow()
+
+    /** Sends heartbeat_room every [DB_HEARTBEAT_MS] while a room is open. */
+    private var dbHeartbeatJob: Job? = null
+    /** In-flight room refresh; a new one cancels the previous so events are conflated, not queued. */
+    private var roomRefreshJob: Job? = null
+    /** Match ids seen for the open room, so an unfiltered match event can be attributed locally. */
+    private val knownMatchIds = ConcurrentHashMap.newKeySet<String>()
+
     // In-memory TTL caches to eliminate redundant Supabase Free Plan REST reads
     private val leaderboardCache = ConcurrentHashMap<String, TimedCacheEntry<List<LeaderboardEntryDto>>>()
     private var tournamentCache: TimedCacheEntry<List<TournamentDto>>? = null
@@ -585,10 +604,69 @@ class SupabaseClient(
             recordTelemetryBestEffort("MATCHMAKING_FAIL", err.message ?: "unknown")
         }
 
-    override suspend fun createPrivateRoom(mode: String): Result<QuickMatchResponse> =
+    /**
+     * Creates a private room carrying the shared game configuration, so the joiner is handed the
+     * same mode and balloon speed the host chose instead of guessing.
+     */
+    override suspend fun createPrivateRoom(
+        mode: String,
+        gameMode: RoomGameMode,
+        balloonSpeed: BalloonSpeedLevel
+    ): Result<QuickMatchResponse> =
         callRpc("create_private_room", buildJsonObject {
             put("p_mode", mode)
+            put("p_game_mode", gameMode.wire)
+            put("p_balloon_speed", balloonSpeed.wire)
         })
+
+    /** The single authoritative read of a room: state, roster, match id and server clock. */
+    override suspend fun getRoomState(roomId: String): Result<RoomStateDto> =
+        callRpc<RoomStateDto>("get_room_state", buildJsonObject { put("p_room_id", roomId) })
+            .onSuccess { adoptRoomState(it) }
+
+    /**
+     * Host-only, atomic and idempotent on the server: a double tap or a retried request returns the
+     * same match and the same starts_at instead of creating a second one.
+     */
+    override suspend fun startMatch(roomId: String): Result<RoomStateDto> =
+        callRpc<RoomStateDto>("start_match", buildJsonObject { put("p_room_id", roomId) })
+            .onSuccess { adoptRoomState(it) }
+            .onFailure { err -> recordTelemetryBestEffort("MATCH_START_FAIL", err.message ?: "unknown") }
+
+    override suspend fun setRoomGameMode(
+        roomId: String,
+        gameMode: RoomGameMode,
+        balloonSpeed: BalloonSpeedLevel
+    ): Result<RoomStateDto> =
+        callRpc<RoomStateDto>("set_room_game_mode", buildJsonObject {
+            put("p_room_id", roomId)
+            put("p_game_mode", gameMode.wire)
+            put("p_balloon_speed", balloonSpeed.wire)
+        }).onSuccess { adoptRoomState(it) }
+
+    override suspend fun heartbeatRoom(roomId: String): Result<RoomStateDto> =
+        callRpc<RoomStateDto>("heartbeat_room", buildJsonObject { put("p_room_id", roomId) })
+            .onSuccess { adoptRoomState(it) }
+
+    override suspend fun markRoomDisconnected(roomId: String): Result<Unit> =
+        callRpc<JsonObject>("mark_room_disconnected", buildJsonObject { put("p_room_id", roomId) })
+            .map { Unit }
+
+    /**
+     * Publishes a server snapshot. A newer snapshot always wins; an older one is ignored so a slow
+     * response arriving out of order cannot move the room backwards.
+     */
+    private fun adoptRoomState(state: RoomStateDto) {
+        if (state.roomId.isBlank()) return
+        state.matchId?.takeIf { it.isNotBlank() }?.let { knownMatchIds.add(it) }
+        val current = _roomState.value
+        if (current != null && current.roomId == state.roomId &&
+            current.status == "ACTIVE" && state.status == "COUNTDOWN"
+        ) {
+            return
+        }
+        _roomState.value = state
+    }
 
     override suspend fun joinRoomByCode(roomCode: String): Result<QuickMatchResponse> =
         callRpc("join_room_by_code", buildJsonObject {
@@ -643,7 +721,7 @@ class SupabaseClient(
     }
 
     override suspend fun fetchRoomPlayers(roomId: String): Result<List<RoomPlayerDto>> =
-        getRestList("/multiplayer_players?room_id=eq.$roomId&select=id,room_id,user_id,display_name,score,correct_count,current_question_index,is_connected&order=score.desc")
+        getRestList("/multiplayer_players?room_id=eq.$roomId&select=id,room_id,user_id,display_name,score,correct_count,current_question_index,is_connected,player_state&order=score.desc")
 
     override suspend fun fetchLeaderboard(
         orderColumn: String,
@@ -832,10 +910,47 @@ class SupabaseClient(
      */
     override fun connectRealtimeRoom(roomId: String) {
         if (!isConfigured || !isSignedIn()) return
-        if (activeRoomId == roomId && _isRealtimeConnected.value) return
+        val sameRoom = activeRoomId == roomId
         activeRoomId = roomId
+        if (sameRoom && _isRealtimeConnected.value && dbHeartbeatJob?.isActive == true) return
         reconnectAttempt = 0
         openWebSocket(roomId)
+        startDbHeartbeat(roomId)
+        // Read the room once immediately: a Realtime event that fired before this socket opened,
+        // or while the app was in the background, must not leave the screen behind.
+        refreshRoomState(roomId)
+    }
+
+    /**
+     * Presence heartbeat, separate from the Phoenix protocol keep-alive. The socket heartbeat only
+     * proves the TCP connection is alive; this one proves the PLAYER is still in the room, which is
+     * what the server uses to decide when an opponent is really offline.
+     */
+    private fun startDbHeartbeat(roomId: String) {
+        dbHeartbeatJob?.cancel()
+        dbHeartbeatJob = wsScope.launch {
+            while (activeRoomId == roomId) {
+                delay(DB_HEARTBEAT_MS)
+                if (activeRoomId != roomId) break
+                // Each heartbeat returns the full snapshot, so presence and room state stay in step
+                // even if every Realtime event for this room were lost.
+                val result = heartbeatRoom(roomId)
+                if (result.isFailure) refreshRoomState(roomId)
+            }
+        }
+    }
+
+    /**
+     * Re-reads the authoritative room snapshot. Concurrent calls are conflated: a burst of Realtime
+     * events (room UPDATE + match INSERT + player UPDATE) produces one refresh, not three.
+     */
+    private fun refreshRoomState(roomId: String) {
+        if (roomId.isBlank()) return
+        if (roomRefreshJob?.isActive == true) return
+        roomRefreshJob = wsScope.launch {
+            if (activeRoomId != roomId && _roomState.value?.roomId != roomId) return@launch
+            getRoomState(roomId)
+        }
     }
 
     private fun openWebSocket(roomId: String) {
@@ -848,31 +963,17 @@ class SupabaseClient(
                 reconnectAttempt = 0
                 _isRealtimeConnected.value = true
                 usageTracker.recordRealtimeConnectionOpened()
-                val joinMsg = buildJsonObject {
-                    put("topic", "realtime:public:multiplayer_players:room_id=eq.$roomId")
-                    put("event", "phx_join")
-                    put("payload", buildJsonObject {
-                        put("config", buildJsonObject {
-                            put("postgres_changes", JsonArray(listOf(
-                                buildJsonObject {
-                                    put("event", "*")
-                                    put("schema", "public")
-                                    put("table", "multiplayer_players")
-                                    put("filter", "room_id=eq.$roomId")
-                                }
-                            )))
-                        })
-                        put("access_token", getAccessToken())
-                    })
-                    put("ref", "1")
-                }
+                // THE FIX: the old subscription watched multiplayer_players ONLY. Starting a match
+                // updates multiplayer_rooms and inserts into multiplayer_matches, so the other
+                // phone received no event at all and stayed on the waiting screen forever.
+                val joinMsg = RealtimeProtocol.joinMessage(roomId, getAccessToken())
                 val serialized = json.encodeToString(joinMsg)
                 usageTracker.recordRealtimeMessage(serialized.length.toLong())
                 webSocket.send(serialized)
 
                 heartbeatJob = wsScope.launch {
                     while (true) {
-                        delay(25_000)
+                        delay(WS_HEARTBEAT_MS)
                         val hb = json.encodeToString(buildJsonObject {
                             put("topic", "phoenix")
                             put("event", "heartbeat")
@@ -888,6 +989,14 @@ class SupabaseClient(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 usageTracker.recordRealtimeMessage(text.length.toLong())
                 _realtimeEvents.tryEmit(text)
+
+                val change = RealtimeProtocol.parseChange(text) ?: return
+                if (!change.isRelevant) return
+                // Ignore another room's traffic: matches are the one table Realtime may deliver
+                // unfiltered, so attribution is verified locally before anything is refreshed.
+                if (!RealtimeProtocol.belongsToRoom(text, roomId, knownMatchIds)) return
+                _roomChanges.tryEmit(change)
+                refreshRoomState(roomId)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -920,6 +1029,9 @@ class SupabaseClient(
             delay(backoffMs)
             if (activeRoomId == room) {
                 openWebSocket(room)
+                // Events published while the socket was down are lost, so re-read the room: this is
+                // how a phone recovers a match that started during a network interruption.
+                refreshRoomState(room)
             }
         }
     }
@@ -933,10 +1045,23 @@ class SupabaseClient(
     }
 
     override fun disconnectRealtime() {
+        val room = activeRoomId
         activeRoomId = null
         reconnectJob?.cancel()
         reconnectJob = null
+        dbHeartbeatJob?.cancel()
+        dbHeartbeatJob = null
+        roomRefreshJob?.cancel()
+        roomRefreshJob = null
         closeSocketOnly()
+        _roomState.value = null
+        knownMatchIds.clear()
+        // Tell the server this phone went away, so the opponent sees "reconnecting" straight away
+        // instead of waiting for the grace period to notice. Fire-and-forget: it must never block
+        // navigation, and a failure simply lets the heartbeat timeout do the same job.
+        if (room != null && isConfigured && isSignedIn()) {
+            wsScope.launch { runCatching { markRoomDisconnected(room) } }
+        }
     }
 
     /**
@@ -1037,5 +1162,15 @@ class SupabaseClient(
 
         /** One-time PKCE verifier kept only until the OAuth callback returns. */
         private const val KEY_PKCE_VERIFIER = "pkce_code_verifier"
+
+        /** Phoenix protocol keep-alive on the Realtime websocket. */
+        const val WS_HEARTBEAT_MS = 25_000L
+
+        /**
+         * Presence heartbeat interval. The server promotes a player from DISCONNECTED to OFFLINE
+         * only after `room_offline_grace_seconds()` (45 s) without one, so a single delayed event,
+         * a brief network blip or a slow phone can never make an opponent look like they left.
+         */
+        const val DB_HEARTBEAT_MS = 10_000L
     }
 }
