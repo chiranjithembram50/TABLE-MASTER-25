@@ -46,6 +46,7 @@ See [supabase/SETUP.md](supabase/SETUP.md) and run the SQL migrations in order:
 2. `supabase/migrations/002_rls_and_functions.sql`
 3. `supabase/migrations/003_seed_data.sql`
 4. `supabase/migrations/004_scalability_optimization.sql`
+5. `supabase/migrations/005_admin_monitoring.sql` (admin role, backend-verified admin check, dashboard metrics RPC, telemetry)
 
 ### GitHub Secrets
 Configure these in **GitHub Repository → Settings → Secrets and variables → Actions**:
@@ -54,6 +55,7 @@ Configure these in **GitHub Repository → Settings → Secrets and variables �
 | --- | --- | --- |
 | `SUPABASE_URL` | Online Auth & Multiplayer | Supabase Project URL (`https://<ref>.supabase.co`) |
 | `SUPABASE_ANON_KEY` | Online Auth & Multiplayer | Supabase public `anon` key (**never** use `service_role`) |
+| `SUPABASE_AUTH_SITE_URL` | Email verification & password reset | Public HTTPS origin of the account-verification website (`web/`). Optional: when empty, recovery emails use the Supabase **Site URL** |
 | `KEYSTORE_BASE64` | Signed Release APK | Base64-encoded `.jks` keystore |
 | `KEYSTORE_PASSWORD` | Signed Release APK | Keystore password |
 | `KEY_ALIAS` | Signed Release APK | Signing key alias |
@@ -61,10 +63,41 @@ Configure these in **GitHub Repository → Settings → Secrets and variables �
 
 ---
 
+## Account Verification Website (`web/`)
+
+Email verification and password reset open a **branded TABLE MASTER 25 page**, never a
+Supabase-branded page or a bare error. The site is static (no build step, no server, no
+secrets) and lives in [`web/`](web/README.md).
+
+| Page | Shown when |
+| --- | --- |
+| **EMAIL VERIFIED SUCCESSFULLY** | the confirmation link was valid → *OPEN TABLE MASTER 25* |
+| **Verification error** | the link expired, was already used, or is invalid → *request a new verification email* |
+| **RESET YOUR PASSWORD** | a valid recovery link → New Password + Confirm (with SHOW/HIDE), then *RESET PASSWORD* |
+| **Verification pending** | a plain visit → *resend verification email* (rate limited) and *return to sign in* |
+
+**Setup (full step-by-step in [`web/README.md`](web/README.md)):**
+1. Put the project URL and the **public anon key** into `web/config.js`.
+2. Deploy `web/` to any free static **HTTPS** host (Cloudflare Pages, Netlify, GitHub Pages).
+3. Supabase → **Authentication → URL Configuration**: *Site URL* = the deployed origin,
+   *Redirect URLs* = the deployed origin **and** `tablemaster25://auth-callback`.
+4. Supabase → **Authentication → Email Templates**: paste `web/email-templates/*.html`
+   (Confirm signup, Reset password, Confirm email change) with the documented subject lines.
+5. Supabase → **Authentication → Providers → Email**: keep **Confirm email** ON; add real SMTP
+   for production delivery (the built-in mailer is rate-limited).
+
+The website is **not deployed yet**: it ships here deployment-ready, and real end-to-end email
+tests need a live HTTPS origin plus dashboard access. The app keeps working without it — recovery
+emails then use the Supabase Site URL — and cloud accounts remain optional for offline play.
+
+---
+
 ## Workflows & Troubleshooting
 
 - **`.github/workflows/android-build.yml`**: Runs unit tests (`testDebugUnitTest`), builds & validates `app-debug.apk` on every push/PR to `main` and `develop`, and also builds a signed release APK if signing secrets exist.
 - **`.github/workflows/android-release.yml`**: Dedicated signed release APK workflow triggered by version tags (`v*.*.*`) or manual dispatch.
+- **`.github/workflows/web-tests.yml`**: Static security gate (no secrets, only supported email-template variables, relative asset paths), 157 `node --test` website tests, and a preview-server smoke test of every page.
 - **Troubleshooting**:
-  - *App shows "Backend offline"*: Add `SUPABASE_URL` & `SUPABASE_ANON_KEY` in GitHub Secrets and re-run build, OR enter them in **Profile & Settings → Backend Configuration** inside the app.
+  - *App shows "Backend offline"*: Add `SUPABASE_URL` & `SUPABASE_ANON_KEY` in GitHub Secrets and re-run the build. Players are never asked for these values; an administrator can still apply a temporary override in **Admin Portal → Admin Settings** (backend-verified admin role required).
+  - *Verification or reset email opens an error page*: check **Site URL** / **Redirect URLs** (§Account Verification Website) — Supabase only redirects to allowlisted origins and otherwise falls back to Site URL.
   - *Math To Unlock doesn't trigger on Xiaomi/Samsung*: Ensure both **Usage Access** and **Display Over Other Apps** are granted, and set Battery optimization to **Unrestricted**.
