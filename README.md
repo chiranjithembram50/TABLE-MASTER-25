@@ -66,6 +66,18 @@ phones: [supabase/MULTIPLAYER_SYNC_REPORT.md](supabase/MULTIPLAYER_SYNC_REPORT.m
 Database assertions: `supabase/tests/match_start_sync.sql` (23 tests, safe to re-run — it cleans up
 after itself and restores player progress).
 
+**FIND FRIEND, FRIEND REQUESTS AND FRIEND CHALLENGES** work through migration 010: a player is found
+by **Player ID only**, requests and friendships are written by `SECURITY DEFINER` functions (clients
+hold SELECT and nothing more, and `public.users` stays unreadable so no email address can leak), and
+accepting a challenge reuses the migration-008 start path, so both phones get **one** match, **one**
+shared `starts_at` and **one** question set without either player pressing Start again. Invitations
+expire after three minutes and the sender can cancel while one is pending.
+Root-cause analysis, the privilege findings and the honest list of what was never tested on two
+devices: [supabase/FRIEND_SYSTEM_REPORT.md](supabase/FRIEND_SYSTEM_REPORT.md).
+Database assertions: `supabase/tests/friend_system.sql` (53 tests, safe to re-run — it cleans up
+after itself). The password-reset button and its live "passwords do not match" validation are covered
+in the same report.
+
 Then verify the private-room flow with `supabase/tests/private_room_flow.sql` in the SQL Editor — every row should report `PASS`. See [supabase/SETUP.md](supabase/SETUP.md) §2c and §4.
 
 ### GitHub Secrets
