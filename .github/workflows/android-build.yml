@@ -44,20 +44,84 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run Unit Tests
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: ./gradlew testDebugUnitTest --stacktrace --console=plain
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest --stacktrace --console=plain 2>&1 | tee unit-test-output.log
+
+      - name: Report Compile & Test Failures As Annotations
+        if: failure()
+        shell: bash
+        run: |
+          LOG="unit-test-output.log"
+          {
+            echo "### Failure diagnostics"
+            echo ""
+            echo "#### Kotlin compile errors (\`e:\`)"
+            echo '```'
+            grep -E "^e: " "$LOG" 2>/dev/null | head -n 60 || echo "(none)"
+            echo '```'
+            echo ""
+            echo "#### Gradle failure summary"
+            echo '```'
+            grep -E "FAILED|What went wrong|Execution failed|> Task .* FAILED|Caused by:" "$LOG" 2>/dev/null | head -n 40 || echo "(none)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Kotlin/Java compile errors as check annotations (visible without downloading logs)
+          grep -E "^e: " "$LOG" 2>/dev/null | head -n 40 | sed 's/^/::error::/' || true
+
+          # Individual JUnit failures as check annotations
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          summary = []
+          for path in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')):
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception:
+                  continue
+              for tc in root.iter('testcase'):
+                  for fail in list(tc.findall('failure')) + list(tc.findall('error')):
+                      msg = (fail.get('message') or (fail.text or '')).strip().replace('\n', ' ')[:500]
+                      name = "%s.%s" % (tc.get('classname'), tc.get('name'))
+                      print("::error::TEST FAILED %s -> %s" % (name, msg))
+                      summary.append("- `%s`: %s" % (name, msg))
+          if summary:
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as fh:
+                  fh.write("\n#### Failed tests\n" + "\n".join(summary) + "\n")
+          PY
+          exit 1
 
       - name: Print Unit & Load Test Metrics
         run: |
           grep -h -E "testsuite |LOAD_TEST_" app/build/test-results/testDebugUnitTest/*.xml || true
 
       - name: Build Debug APK
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: ./gradlew assembleDebug --stacktrace --console=plain
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --stacktrace --console=plain 2>&1 | tee apk-build-output.log
+
+      - name: Report APK Build Failures As Annotations
+        if: failure()
+        shell: bash
+        run: |
+          LOG="apk-build-output.log"
+          {
+            echo "### APK build failure diagnostics"
+            echo '```'
+            grep -E "^e: |FAILED|What went wrong|Execution failed|Caused by:" "$LOG" 2>/dev/null | head -n 60 || echo "(none)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^e: " "$LOG" 2>/dev/null | head -n 40 | sed 's/^/::error::/' || true
+          grep -E "What went wrong|Execution failed for task" "$LOG" 2>/dev/null | head -n 10 | sed 's/^/::error::/' || true
+          exit 1
 
       - name: Validate Debug APK
         run: |

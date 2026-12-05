@@ -238,7 +238,7 @@ fun AchievementsShopScreen(
 /**
  * Player-facing Profile & Settings.
  *
- * NOTE: the "Backend Usage & Free-Plan Monitor" card was REMOVED from this screen. Backend usage
+ * NOTE: the backend usage / free-plan monitoring card was REMOVED from this screen. Backend usage
  * statistics, API counters and free-plan alert thresholds are administrator-only and now live in
  * Admin Portal -> Admin Settings (see [AdminMonitoringScreen]), behind a backend-verified admin
  * role check. Normal players must never see them.
@@ -507,8 +507,9 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // NOTE: The "Backend Usage & Free-Plan Monitor" card intentionally no longer exists here.
-            // It was moved to Admin Portal -> Admin Settings, gated by a backend-verified admin role.
+            // NOTE: The backend usage / free-plan monitoring card intentionally no longer exists
+            // here. It was moved to Admin Portal -> Admin Settings, gated by a backend-verified
+            // admin role, because normal players must never see backend counters or alert config.
         }
     }
 }
