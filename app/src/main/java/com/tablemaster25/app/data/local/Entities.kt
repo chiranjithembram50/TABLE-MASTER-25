@@ -153,5 +153,7 @@ data class UserSettingsEntity(
     val appLockDifficulty: String = "MEDIUM",
     val appLockVoiceEnabled: Boolean = false,
     val customSupabaseUrl: String = "",
-    val customSupabaseAnonKey: String = ""
+    val customSupabaseAnonKey: String = "",
+    val egressWarningMb: Int = 4096,
+    val apiBudgetWarningCount: Int = 500
 )
