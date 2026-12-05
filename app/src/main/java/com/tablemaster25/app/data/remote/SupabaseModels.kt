@@ -201,11 +201,60 @@ data class LeaderboardEntryDto(
     @SerialName("highest_streak") val highestStreak: Int = 0
 )
 
+// =====================================================================================
+// Friend system - migration 010
+// -------------------------------------------------------------------------------------
+// Every type below mirrors the JSON a SECURITY DEFINER function returns. The app never reads
+// `friend_requests`, `friends` or `game_invitations` directly and never reads `public.users`,
+// so no email address or other private account detail can reach a phone.
+// =====================================================================================
+
+/** One row of `find_player_by_code`. Search is by Player ID only. */
+@Serializable
+data class PlayerSearchResultDto(
+    val found: Boolean = false,
+    @SerialName("searched_code") val searchedCode: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("player_code") val playerCode: String = "",
+    @SerialName("display_name") val displayName: String = "Player",
+    @SerialName("avatar_id") val avatarId: String? = null,
+    @SerialName("robot_skin_id") val robotSkinId: String? = null,
+    val level: Int = 1,
+    @SerialName("total_xp") val totalXp: Int = 0,
+    @SerialName("is_self") val isSelf: Boolean = false,
+    /** NONE / SELF / ALREADY_FRIENDS / REQUEST_SENT / REQUEST_RECEIVED / REJECTED. */
+    val relationship: String = "NONE",
+    @SerialName("request_id") val requestId: String? = null
+)
+
+/** What a FIND FRIEND result card renders: name, Player ID and avatar. Nothing private. */
 @Serializable
 data class FriendSearchDto(
     val id: String = "",
     @SerialName("player_code") val playerCode: String = "",
-    @SerialName("user_profiles") val profile: FriendProfileSnippet? = null
+    @SerialName("user_profiles") val profile: FriendProfileSnippet? = null,
+    @SerialName("display_name") val displayName: String = "Player",
+    @SerialName("avatar_id") val avatarId: String? = null,
+    @SerialName("robot_skin_id") val robotSkinId: String? = null,
+    val level: Int = 1,
+    @SerialName("total_xp") val totalXp: Int = 0,
+    @SerialName("is_self") val isSelf: Boolean = false,
+    val relationship: String = "NONE",
+    @SerialName("request_id") val requestId: String? = null
+)
+
+fun PlayerSearchResultDto.toFriendSearchDto(): FriendSearchDto = FriendSearchDto(
+    id = userId,
+    playerCode = playerCode,
+    profile = FriendProfileSnippet(displayName = displayName, level = level, totalXp = totalXp),
+    displayName = displayName,
+    avatarId = avatarId,
+    robotSkinId = robotSkinId,
+    level = level,
+    totalXp = totalXp,
+    isSelf = isSelf,
+    relationship = relationship,
+    requestId = requestId
 )
 
 @Serializable
@@ -215,12 +264,141 @@ data class FriendProfileSnippet(
     @SerialName("total_xp") val totalXp: Int = 0
 )
 
+/** Outcome of `send_friend_request`. The server, not the phone, decides which of these applies. */
 @Serializable
-data class FriendRequestDto(
-    val id: String = "",
-    @SerialName("sender_id") val senderId: String = "",
-    @SerialName("receiver_id") val receiverId: String = "",
-    val status: String = "PENDING"
+data class FriendRequestResultDto(
+    /** SENT / ALREADY_PENDING / ALREADY_FRIENDS / THEY_ALREADY_ASKED. */
+    val status: String = "",
+    @SerialName("request_id") val requestId: String? = null,
+    @SerialName("receiver_id") val receiverId: String? = null,
+    @SerialName("receiver_code") val receiverCode: String? = null,
+    @SerialName("receiver_name") val receiverName: String? = null,
+    @SerialName("avatar_id") val avatarId: String? = null,
+    val level: Int = 1,
+    val message: String = ""
+)
+
+/** Outcome of `respond_to_friend_request`. */
+@Serializable
+data class FriendRespondResultDto(
+    /** ACCEPTED / REJECTED. */
+    val status: String = "",
+    @SerialName("already_responded") val alreadyResponded: Boolean = false,
+    @SerialName("request_id") val requestId: String? = null,
+    val friend: FriendEntryDto? = null
+)
+
+/** One row of `list_friends`: a confirmed friendship, as Supabase holds it. */
+@Serializable
+data class FriendEntryDto(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("player_code") val playerCode: String = "",
+    @SerialName("display_name") val displayName: String = "Player",
+    @SerialName("avatar_id") val avatarId: String? = null,
+    @SerialName("robot_skin_id") val robotSkinId: String? = null,
+    val level: Int = 1,
+    @SerialName("total_xp") val totalXp: Int = 0,
+    val since: String? = null
+)
+
+/** One row of `list_friend_requests`, incoming or outgoing. */
+@Serializable
+data class FriendRequestEntryDto(
+    @SerialName("request_id") val requestId: String = "",
+    val direction: String = "INCOMING",
+    /** PENDING / ACCEPTED / REJECTED - the sender reads this to learn the answer. */
+    val status: String = "PENDING",
+    @SerialName("other_user_id") val otherUserId: String = "",
+    @SerialName("player_code") val playerCode: String = "",
+    @SerialName("display_name") val displayName: String = "Player",
+    @SerialName("avatar_id") val avatarId: String? = null,
+    val level: Int = 1,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("responded_at") val respondedAt: String? = null
+)
+
+/** Outcome of `send_game_invitation`. */
+@Serializable
+data class InvitationSendResultDto(
+    /** SENT / ALREADY_PENDING / THEY_ALREADY_CHALLENGED. */
+    val status: String = "",
+    @SerialName("invitation_id") val invitationId: String? = null,
+    @SerialName("receiver_id") val receiverId: String? = null,
+    @SerialName("receiver_code") val receiverCode: String? = null,
+    @SerialName("receiver_name") val receiverName: String? = null,
+    @SerialName("game_mode") val gameMode: String? = null,
+    @SerialName("balloon_speed") val balloonSpeed: Int? = null,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    val message: String = ""
+)
+
+/** One row of `list_game_invitations`, incoming or outgoing. */
+@Serializable
+data class GameInvitationEntryDto(
+    @SerialName("invitation_id") val invitationId: String = "",
+    val direction: String = "INCOMING",
+    /** PENDING / ACCEPTED / REJECTED / CANCELLED / EXPIRED. */
+    val status: String = "PENDING",
+    @SerialName("game_mode") val gameMode: String = "ONLY_TABLE",
+    @SerialName("balloon_speed") val balloonSpeed: Int = 3,
+    @SerialName("other_user_id") val otherUserId: String = "",
+    @SerialName("player_code") val playerCode: String = "",
+    @SerialName("display_name") val displayName: String = "Player",
+    @SerialName("avatar_id") val avatarId: String? = null,
+    val level: Int = 1,
+    /** Present once the invitation became a match: the ONE room both phones share. */
+    @SerialName("room_id") val roomId: String? = null,
+    @SerialName("match_id") val matchId: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("responded_at") val respondedAt: String? = null,
+    @SerialName("seconds_left") val secondsLeft: Int = 0
+)
+
+/**
+ * Outcome of `respond_to_game_invitation`.
+ *
+ * On ACCEPTED the function returns migration 008's full room state merged with the invitation
+ * fields, so one response carries everything both phones need: the shared `roomId`, the shared
+ * `matchId`, the single server-issued [startsAt] and the seated [players]. Neither player presses
+ * Start again - the match already exists and is already counting down.
+ */
+@Serializable
+data class InvitationAcceptDto(
+    @SerialName("invitation_id") val invitationId: String? = null,
+    @SerialName("invitation_status") val invitationStatus: String = "",
+    @SerialName("already_responded") val alreadyResponded: Boolean = false,
+    @SerialName("challenger_id") val challengerId: String? = null,
+    @SerialName("challenger_code") val challengerCode: String? = null,
+    val message: String? = null,
+    // --- room state, present when the invitation was accepted ---
+    @SerialName("room_id") val roomId: String? = null,
+    @SerialName("room_code") val roomCode: String? = null,
+    val status: String? = null,
+    @SerialName("game_mode") val gameMode: String? = null,
+    @SerialName("balloon_speed") val balloonSpeed: Int? = null,
+    @SerialName("starts_at") val startsAt: String? = null,
+    @SerialName("server_now") val serverNow: String? = null,
+    @SerialName("is_host") val isHost: Boolean? = null,
+    @SerialName("match_id") val matchId: String? = null,
+    @SerialName("match_status") val matchStatus: String? = null,
+    @SerialName("total_questions") val totalQuestions: Int? = null,
+    val players: List<RoomStatePlayerDto> = emptyList()
+) {
+    /** True when this response really carries a started match both phones can play. */
+    val matchStarted: Boolean
+        get() = invitationStatus == "ACCEPTED" && !roomId.isNullOrBlank() && !matchId.isNullOrBlank()
+}
+
+/** Outcome of `cancel_game_invitation`. */
+@Serializable
+data class InvitationCancelResultDto(
+    @SerialName("invitation_id") val invitationId: String? = null,
+    @SerialName("invitation_status") val invitationStatus: String = "",
+    @SerialName("already_responded") val alreadyResponded: Boolean = false,
+    @SerialName("room_id") val roomId: String? = null,
+    @SerialName("match_id") val matchId: String? = null,
+    val message: String = ""
 )
 
 @Serializable

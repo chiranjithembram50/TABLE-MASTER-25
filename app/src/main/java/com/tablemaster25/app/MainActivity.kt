@@ -14,6 +14,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.navigation.compose.NavHost
@@ -26,6 +27,7 @@ import com.tablemaster25.app.ui.components.ConfettiBurstOverlay
 import com.tablemaster25.app.ui.screens.*
 import com.tablemaster25.app.ui.theme.TableMasterTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
@@ -55,6 +57,7 @@ class MainActivity : AppCompatActivity() {
             val state by viewModel.uiState.collectAsState()
             val navController = rememberNavController()
             val snackbarHostState = remember { SnackbarHostState() }
+            val scope = rememberCoroutineScope()
 
             // Finish the Supabase OAuth flow as soon as the browser redirects back, then show the
             // real result on the Account & Sync card.
@@ -82,6 +85,13 @@ class MainActivity : AppCompatActivity() {
                     AppRoute.Dashboard.route
                 } else {
                     AppRoute.Onboarding.route
+                }
+
+                // The friend-system channel is app-wide, so a challenge that arrives while the
+                // player is anywhere in the app is delivered without a restart or a manual refresh.
+                LaunchedEffect(Unit) {
+                    viewModel.repo.supabase.connectRealtimeSocial()
+                    viewModel.repo.supabase.refreshPendingInvitations()
                 }
 
                 Scaffold(
@@ -168,7 +178,13 @@ class MainActivity : AppCompatActivity() {
                                 FriendsChallengeScreen(
                                     state = state,
                                     vm = viewModel,
-                                    onBack = { navController.popBackStack() }
+                                    onBack = { navController.popBackStack() },
+                                    onOpenMatch = { roomId ->
+                                        // The match already exists and is already counting down:
+                                        // neither player presses Start again.
+                                        viewModel.repo.supabase.connectRealtimeRoom(roomId)
+                                        navController.navigate(AppRoute.OnlineCompetition.route)
+                                    }
                                 )
                             }
                             composable(AppRoute.Leaderboard.route) {
@@ -218,6 +234,27 @@ class MainActivity : AppCompatActivity() {
                                 )
                             }
                         }
+
+                        // GAME INVITATION on ANY screen: rendered above the NavHost, driven only by
+                        // what Supabase says is still PENDING for this player.
+                        GameInvitationBanner(
+                            invitations = viewModel.repo.supabase.pendingInvitations.collectAsState().value,
+                            onRespond = { invitationId, accept ->
+                                scope.launch {
+                                    viewModel.repo.supabase
+                                        .respondToGameInvitation(invitationId, accept)
+                                        .onSuccess { accepted ->
+                                            viewModel.repo.supabase.refreshPendingInvitations()
+                                            val roomId = accepted.roomId
+                                            if (accepted.matchStarted && !roomId.isNullOrBlank()) {
+                                                viewModel.repo.supabase.connectRealtimeRoom(roomId)
+                                                navController.navigate(AppRoute.OnlineCompetition.route)
+                                            }
+                                        }
+                                }
+                            },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
 
                         ConfettiBurstOverlay(triggerKey = state.confettiTrigger)
                     }

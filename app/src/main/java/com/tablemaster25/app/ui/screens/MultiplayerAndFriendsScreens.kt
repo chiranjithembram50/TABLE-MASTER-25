@@ -27,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tablemaster25.app.data.remote.*
+import com.tablemaster25.app.domain.model.GameCatalog
 import com.tablemaster25.app.domain.model.DifficultyTier
 import com.tablemaster25.app.domain.model.MathQuestion
 import com.tablemaster25.app.domain.model.MathQuestionGenerator
@@ -1028,14 +1029,66 @@ private fun AiPracticeBattleRunner(
 fun FriendsChallengeScreen(
     state: MainUiState,
     vm: AppViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    /**
+     * Called with the shared room id after a challenge is accepted, so both phones land on the same
+     * match screen with the same server countdown. Defaults to a no-op so existing previews and
+     * call sites keep compiling.
+     */
+    onOpenMatch: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val supabase = vm.repo.supabase
     var searchQuery by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<FriendSearchDto>>(emptyList()) }
+    var searched by remember { mutableStateOf(false) }
     var roomCodeInput by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf("Your Player Code: ${state.profile.playerCode}") }
+    var friends by remember { mutableStateOf<List<FriendEntryDto>>(emptyList()) }
+    var incoming by remember { mutableStateOf<List<FriendRequestEntryDto>>(emptyList()) }
+    var outgoing by remember { mutableStateOf<List<FriendRequestEntryDto>>(emptyList()) }
+    var invitations by remember { mutableStateOf<List<GameInvitationEntryDto>>(emptyList()) }
+    var challengeMode by remember { mutableStateOf("ONLY_TABLE") }
+    var challengeSpeed by remember { mutableStateOf(3) }
+    val pendingInvitations by supabase.pendingInvitations.collectAsState()
+
+    /**
+     * Re-reads every social row from Supabase. The database - not this screen's memory - decides
+     * who is a friend, what a request's status is and which invitations are still open.
+     */
+    suspend fun refreshSocial() {
+        supabase.fetchFriends().onSuccess { friends = it }
+        supabase.fetchFriendRequests("INCOMING").onSuccess { incoming = it }
+        supabase.fetchFriendRequests("OUTGOING").onSuccess { outgoing = it }
+        supabase.fetchGameInvitations().onSuccess { invitations = it }
+    }
+
+    LaunchedEffect(Unit) {
+        if (supabase.isConfigured && supabase.isSignedIn()) {
+            supabase.connectRealtimeSocial()
+            refreshSocial()
+        }
+    }
+
+    // A Realtime event changes the badge; the lists follow from the same authoritative re-read.
+    LaunchedEffect(pendingInvitations.size) {
+        if (supabase.isConfigured && supabase.isSignedIn()) refreshSocial()
+    }
+
+    // Coming back from the background must restore the real state, not a remembered snapshot.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                supabase.connectRealtimeSocial()
+                supabase.refreshPendingInvitations()
+                scope.launch { refreshSocial() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -1113,45 +1166,261 @@ fun FriendsChallengeScreen(
             item {
                 Card(shape = RoundedCornerShape(20.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Find Friends by Player ID", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        Text("Find Friend by Player ID", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        Text(
+                            "Search with a Player ID only. Nobody's email address or private account detail is ever shown.",
+                            fontSize = 12.sp
+                        )
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            label = { Text("Username or TM25-XXXX") },
+                            label = { Text("Player ID (TM25-XXXXXX)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
                             onClick = {
                                 scope.launch {
-                                    vm.repo.supabase.searchPlayers(searchQuery)
-                                        .onSuccess { results = it; statusText = "Found ${it.size} players." }
+                                    searched = true
+                                    supabase.searchPlayers(searchQuery)
+                                        .onSuccess { found ->
+                                            results = found
+                                            statusText = if (found.isEmpty()) {
+                                                "PLAYER NOT FOUND"
+                                            } else {
+                                                "Found ${found.first().displayName} (${found.first().playerCode})."
+                                            }
+                                        }
                                         .onFailure { statusText = it.message ?: "Search requires Supabase sign-in." }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("Search Players") }
+                        ) { Text("SEARCH") }
+                        if (searched && results.isEmpty()) {
+                            Text(
+                                "PLAYER NOT FOUND",
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
 
             items(results) { friend ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surface).padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(friend.profile?.displayName ?: friend.playerCode, fontWeight = FontWeight.Bold)
-                        Text("${friend.playerCode} • Lv.${friend.profile?.level ?: 1}", fontSize = 12.sp)
+                SocialCard {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(friend.displayName, fontWeight = FontWeight.Bold)
+                        Text("${friend.playerCode} \u2022 Lv.${friend.level}", fontSize = 12.sp)
                     }
+                    FriendAvatar(friend.avatarId, friend.displayName)
+                    when {
+                        friend.isSelf -> SocialChip("THIS IS YOU")
+                        friend.relationship == "ALREADY_FRIENDS" -> SocialChip("FRIENDS")
+                        friend.relationship == "REQUEST_SENT" -> SocialChip("REQUEST SENT")
+                        friend.relationship == "REQUEST_RECEIVED" -> Button(onClick = {
+                            scope.launch {
+                                val requestId = friend.requestId
+                                if (requestId != null) {
+                                    supabase.respondToFriendRequest(requestId, true)
+                                        .onSuccess { statusText = "You are now friends with ${friend.displayName}." }
+                                        .onFailure { statusText = it.message ?: "Could not accept." }
+                                    refreshSocial()
+                                }
+                            }
+                        }) { Text("ACCEPT") }
+                        else -> Button(onClick = {
+                            scope.launch {
+                                supabase.sendFriendRequest(friend.id)
+                                    .onSuccess { result ->
+                                        statusText = when (result.status) {
+                                            "SENT" -> "FRIEND REQUEST SENT"
+                                            "ALREADY_PENDING" -> "Your friend request is already waiting."
+                                            "ALREADY_FRIENDS" -> "You are already friends."
+                                            "THEY_ALREADY_ASKED" -> "${friend.displayName} already asked you - accept it below."
+                                            else -> result.message
+                                        }
+                                    }
+                                    .onFailure { statusText = it.message ?: "Invite failed" }
+                                refreshSocial()
+                            }
+                        }) { Text("SEND FRIEND REQUEST") }
+                    }
+                }
+            }
+
+            if (incoming.isNotEmpty()) {
+                item { SectionTitle("Friend Requests (${incoming.size})") }
+                items(incoming) { request ->
+                    SocialCard {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(request.displayName, fontWeight = FontWeight.Bold)
+                            Text("${request.playerCode} \u2022 Lv.${request.level}", fontSize = 12.sp)
+                        }
+                        FriendAvatar(request.avatarId, request.displayName)
+                        Button(onClick = {
+                            scope.launch {
+                                supabase.respondToFriendRequest(request.requestId, true)
+                                    .onSuccess { statusText = "You are now friends with ${request.displayName}." }
+                                    .onFailure { statusText = it.message ?: "Could not accept." }
+                                refreshSocial()
+                            }
+                        }) { Text("ACCEPT") }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                supabase.respondToFriendRequest(request.requestId, false)
+                                    .onSuccess { statusText = "Request from ${request.displayName} rejected." }
+                                    .onFailure { statusText = it.message ?: "Could not reject." }
+                                refreshSocial()
+                            }
+                        }) { Text("REJECT") }
+                    }
+                }
+            }
+
+            if (outgoing.isNotEmpty()) {
+                item { SectionTitle("Requests You Sent") }
+                items(outgoing) { request ->
+                    SocialCard {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(request.displayName, fontWeight = FontWeight.Bold)
+                            Text("${request.playerCode} \u2022 ${request.status}", fontSize = 12.sp)
+                        }
+                        SocialChip(request.status)
+                    }
+                }
+            }
+
+            item { SectionTitle("Friends (${friends.size})") }
+            if (friends.isEmpty()) {
+                item { Text("No friends yet. Find a player by their Player ID and send a request.", fontSize = 12.sp) }
+            }
+            item {
+                Card(shape = RoundedCornerShape(20.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Challenge Settings", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = challengeMode == "ONLY_TABLE",
+                                onClick = { challengeMode = "ONLY_TABLE" },
+                                label = { Text("ONLY TABLE") }
+                            )
+                            FilterChip(
+                                selected = challengeMode == "BALLOON_POPUP",
+                                onClick = { challengeMode = "BALLOON_POPUP" },
+                                label = { Text("BALLOON POP-UP") }
+                            )
+                        }
+                        Text("Balloon speed: $challengeSpeed", fontSize = 12.sp)
+                        Slider(
+                            value = challengeSpeed.toFloat(),
+                            onValueChange = { challengeSpeed = it.toInt().coerceIn(1, 5) },
+                            valueRange = 1f..5f,
+                            steps = 3
+                        )
+                    }
+                }
+            }
+            items(friends) { friend ->
+                SocialCard {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(friend.displayName, fontWeight = FontWeight.Bold)
+                        Text("${friend.playerCode} \u2022 Lv.${friend.level}", fontSize = 12.sp)
+                    }
+                    FriendAvatar(friend.avatarId, friend.displayName)
                     Button(onClick = {
                         scope.launch {
-                            vm.repo.supabase.sendFriendRequest(friend.id)
-                                .onSuccess { statusText = "Invite sent to ${friend.playerCode}!" }
-                                .onFailure { statusText = it.message ?: "Invite failed" }
+                            supabase.sendGameInvitation(friend.userId, challengeMode, challengeSpeed)
+                                .onSuccess { result ->
+                                    statusText = when (result.status) {
+                                        "SENT" -> "GAME REQUEST SENT - WAITING FOR OPPONENT"
+                                        "ALREADY_PENDING" -> "Your challenge is already waiting for ${friend.displayName}."
+                                        "THEY_ALREADY_CHALLENGED" -> "${friend.displayName} already challenged you - answer it below."
+                                        else -> result.message
+                                    }
+                                }
+                                .onFailure { statusText = it.message ?: "Could not send the challenge." }
+                            refreshSocial()
                         }
-                    }) { Text("Add") }
+                    }) { Text("CHALLENGE") }
+                }
+            }
+
+            val openInvitations = invitations.filter { it.status == "PENDING" }
+            if (openInvitations.isNotEmpty()) {
+                item { SectionTitle("Game Invitations") }
+                items(openInvitations) { invitation ->
+                    SocialCard {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (invitation.direction == "INCOMING") "GAME INVITATION" else "WAITING FOR OPPONENT",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp
+                            )
+                            Text("${invitation.displayName} \u2022 ${invitation.playerCode}", fontSize = 12.sp)
+                            Text(
+                                "${invitation.gameMode.replace('_', ' ')} \u2022 speed ${invitation.balloonSpeed} \u2022 ${invitation.secondsLeft}s left",
+                                fontSize = 12.sp
+                            )
+                        }
+                        if (invitation.direction == "INCOMING") {
+                            Button(onClick = {
+                                scope.launch {
+                                    supabase.respondToGameInvitation(invitation.invitationId, true)
+                                        .onSuccess { accepted ->
+                                            statusText = "Challenge accepted - the match is already starting."
+                                            val roomId = accepted.roomId
+                                            if (!roomId.isNullOrBlank()) {
+                                                supabase.connectRealtimeRoom(roomId)
+                                                onOpenMatch(roomId)
+                                            }
+                                        }
+                                        .onFailure { statusText = it.message ?: "Could not accept the challenge." }
+                                    refreshSocial()
+                                }
+                            }) { Text("ACCEPT") }
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    supabase.respondToGameInvitation(invitation.invitationId, false)
+                                        .onSuccess { statusText = "Challenge declined." }
+                                        .onFailure { statusText = it.message ?: "Could not decline." }
+                                    refreshSocial()
+                                }
+                            }) { Text("REJECT") }
+                        } else {
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    supabase.cancelGameInvitation(invitation.invitationId)
+                                        .onSuccess { statusText = "Challenge cancelled." }
+                                        .onFailure { statusText = it.message ?: "Could not cancel." }
+                                    refreshSocial()
+                                }
+                            }) { Text("CANCEL") }
+                        }
+                    }
+                }
+            }
+
+            val answered = invitations.filter { it.status != "PENDING" }.take(5)
+            if (answered.isNotEmpty()) {
+                item { SectionTitle("Recent Challenge Results") }
+                items(answered) { invitation ->
+                    SocialCard {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${invitation.displayName} \u2022 ${invitation.playerCode}", fontWeight = FontWeight.Bold)
+                            Text(invitation.status, fontSize = 12.sp)
+                        }
+                        SocialChip(invitation.status)
+                        if (invitation.status == "ACCEPTED" && !invitation.roomId.isNullOrBlank()) {
+                            Button(onClick = {
+                                val roomId = invitation.roomId
+                                if (roomId != null) {
+                                    supabase.connectRealtimeRoom(roomId)
+                                    onOpenMatch(roomId)
+                                }
+                            }) { Text("OPEN MATCH") }
+                        }
+                    }
                 }
             }
         }
@@ -1233,5 +1502,109 @@ fun LeaderboardScreen(
                 }
             }
         }
+    }
+}
+
+
+// =====================================================================================
+// Friend system building blocks (migration 010)
+// =====================================================================================
+
+/**
+ * The GAME INVITATION card. It is rendered by MainActivity ABOVE the NavHost, so an invitation
+ * reaches a player on ANY screen - not only while the Friends screen is open - and receiving one
+ * never starts a game: only ACCEPT does, and only the server's answer creates the match.
+ */
+@Composable
+fun GameInvitationBanner(
+    invitations: List<GameInvitationEntryDto>,
+    onRespond: (invitationId: String, accept: Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (invitations.isEmpty()) return
+    Column(
+        modifier = modifier.fillMaxWidth().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        invitations.forEach { invitation ->
+            Card(shape = RoundedCornerShape(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FriendAvatar(invitation.avatarId, invitation.displayName)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("GAME INVITATION", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                        Text("${invitation.displayName} \u2022 ${invitation.playerCode}", fontSize = 12.sp)
+                        Text(
+                            "${invitation.gameMode.replace('_', ' ')} \u2022 speed ${invitation.balloonSpeed} \u2022 ${invitation.secondsLeft}s left",
+                            fontSize = 12.sp
+                        )
+                    }
+                    Button(onClick = { onRespond(invitation.invitationId, true) }) { Text("ACCEPT") }
+                    OutlinedButton(onClick = { onRespond(invitation.invitationId, false) }) { Text("REJECT") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+}
+
+/** One row of the social lists: the same card shape the rest of this screen already uses. */
+@Composable
+private fun SocialCard(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
+/** A status the player cannot act on any more. */
+@Composable
+private fun SocialChip(label: String) {
+    Text(
+        label,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+}
+
+/**
+ * The friend's avatar, coloured from the same shop catalogue the profile screen uses, with their
+ * initial as the mark. Only public fields are involved: an avatar id, never anything private.
+ */
+@Composable
+private fun FriendAvatar(avatarId: String?, displayName: String) {
+    val colour = Color(
+        GameCatalog.shopItems.firstOrNull { it.id == avatarId }?.previewHex ?: 0xFF4CC9F0
+    )
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(colour),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            displayName.trim().take(1).uppercase(),
+            color = Color.White,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 15.sp
+        )
     }
 }

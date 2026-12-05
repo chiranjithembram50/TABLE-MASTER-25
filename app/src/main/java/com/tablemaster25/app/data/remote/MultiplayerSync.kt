@@ -281,6 +281,56 @@ object RealtimeProtocol {
         put("ref", ref)
     }
 
+    /** The three social tables migration 010 published to `supabase_realtime`. */
+    val SOCIAL_TABLES: List<String> = listOf("friend_requests", "friends", "game_invitations")
+
+    fun socialTopic(userId: String): String = "realtime:social:$userId"
+
+    /**
+     * The `phx_join` message for the FRIEND SYSTEM, on its own channel so it never disturbs the
+     * room channel a player may already be sitting in.
+     *
+     * Each table is filtered on BOTH of its user columns, because a player is the sender on one row
+     * and the receiver on another, and must hear about both. Migration 010 sets
+     * `REPLICA IDENTITY FULL` on all three tables, which is what lets a column filter survive an
+     * UPDATE or a DELETE: with the default identity a DELETE carries only the primary key and the
+     * filter would silently drop it - the same defect migration 009 fixed for the room tables.
+     */
+    fun socialJoinMessage(userId: String, accessToken: String, ref: String = "1"): JsonObject = buildJsonObject {
+        put("topic", socialTopic(userId))
+        put("event", "phx_join")
+        put("payload", buildJsonObject {
+            put("config", buildJsonObject {
+                put("postgres_changes", JsonArray(
+                    listOf(
+                        socialFilter("friend_requests", "receiver_id", userId),
+                        socialFilter("friend_requests", "sender_id", userId),
+                        socialFilter("friends", "user_id", userId),
+                        socialFilter("friends", "friend_id", userId),
+                        socialFilter("game_invitations", "receiver_id", userId),
+                        socialFilter("game_invitations", "sender_id", userId)
+                    )
+                ))
+            })
+            put("access_token", accessToken)
+        })
+        put("ref", ref)
+    }
+
+    private fun socialFilter(table: String, column: String, userId: String): JsonObject = buildJsonObject {
+        put("event", "*")
+        put("schema", "public")
+        put("table", table)
+        put("filter", "$column=eq.$userId")
+    }
+
+    /**
+     * True when a raw frame carries at least one row change, whatever the table. The friend system
+     * treats an event as a HINT to re-read Supabase, never as the new state itself, so this does not
+     * need to decode the row.
+     */
+    fun isChangeFrame(rawMessage: String): Boolean = rawMessage.contains("\"postgres_changes\"")
+
     /**
      * Turns one raw websocket frame into a [RoomChange], or null when the frame carries no row
      * change (join replies, heartbeats, presence, system frames).

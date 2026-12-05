@@ -156,9 +156,65 @@ interface GameBackendPort {
      */
     suspend fun pushUnlockedAchievements(achievementIds: List<String>): Result<Int>
 
+    // ---------------------------------------------------------------------------------
+    // Friend system. Every call goes to a SECURITY DEFINER function from migration 010, so
+    // Supabase - never one phone's memory - is the authority on who is a friend, what a
+    // request's status is, and which match an accepted challenge produced.
+    // ---------------------------------------------------------------------------------
+
+    /**
+     * FIND FRIEND by Player ID only (`find_player_by_code`). Returns an empty list for
+     * PLAYER NOT FOUND. It never queries an email address and the response carries no private
+     * account detail: `public.users` is still unreadable to clients.
+     */
     suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>>
-    suspend fun sendFriendRequest(receiverId: String): Result<Unit>
-    suspend fun fetchIncomingRequests(forceRefresh: Boolean = false): Result<List<FriendRequestDto>>
+
+    /** SEND FRIEND REQUEST. The result says which case applied: SENT, ALREADY_PENDING, ALREADY_FRIENDS or THEY_ALREADY_ASKED. */
+    suspend fun sendFriendRequest(receiverId: String): Result<FriendRequestResultDto>
+
+    /** ACCEPT or REJECT a request. Accepting writes both directions of the friendship server-side. */
+    suspend fun respondToFriendRequest(requestId: String, accept: Boolean): Result<FriendRespondResultDto>
+
+    /** The confirmed friends list, straight from `list_friends`. Not cached: Supabase is the source. */
+    suspend fun fetchFriends(forceRefresh: Boolean = false): Result<List<FriendEntryDto>>
+
+    /** Incoming or outgoing requests from `list_friend_requests`. */
+    suspend fun fetchFriendRequests(direction: String = "INCOMING"): Result<List<FriendRequestEntryDto>>
+
+    /** CHALLENGE a friend: creates the invitation row and returns GAME REQUEST SENT - WAITING FOR OPPONENT. */
+    suspend fun sendGameInvitation(
+        receiverId: String,
+        gameMode: String = "ONLY_TABLE",
+        balloonSpeed: Int = 3
+    ): Result<InvitationSendResultDto>
+
+    /**
+     * Answer a challenge. Accepting creates ONE room and ONE match through migration 008's
+     * `start_match`, so the response already contains the shared match id and start instant.
+     */
+    suspend fun respondToGameInvitation(invitationId: String, accept: Boolean): Result<InvitationAcceptDto>
+
+    /** The sender stops waiting while an invitation is still PENDING. */
+    suspend fun cancelGameInvitation(invitationId: String): Result<InvitationCancelResultDto>
+
+    /** Every invitation involving this player, both directions, with stale ones already expired. */
+    suspend fun fetchGameInvitations(): Result<List<GameInvitationEntryDto>>
+
+    /**
+     * Incoming challenges that still need an answer. Updated by the friend-system Realtime channel,
+     * by [refreshPendingInvitations] and on app resume, so an invitation that arrives while the
+     * player is on ANY screen is shown without a restart or a manual refresh.
+     */
+    val pendingInvitations: StateFlow<List<GameInvitationEntryDto>>
+
+    /** Opens the friend-system Realtime channel. Independent of [connectRealtimeRoom]. */
+    fun connectRealtimeSocial()
+
+    /** Closes the friend-system Realtime channel without touching the room channel. */
+    fun disconnectRealtimeSocial()
+
+    /** Re-reads [pendingInvitations] from Supabase. A Realtime event is a hint, never the answer. */
+    fun refreshPendingInvitations()
 
     suspend fun isCurrentUserAdmin(): Result<Boolean>
     suspend fun fetchAdminDashboardMetrics(days: Int = 30): Result<AdminDashboardMetricsDto>

@@ -99,13 +99,19 @@ class SupabaseClient(
     private var dbHeartbeatJob: Job? = null
     /** In-flight room refresh; a new one cancels the previous so events are conflated, not queued. */
     private var roomRefreshJob: Job? = null
+
+    /** Friend-system channel: separate socket, so joining a room never drops friend events. */
+    private var socialSocket: WebSocket? = null
+    private var socialHeartbeatJob: Job? = null
+    private var socialRefreshJob: Job? = null
+    private var socialUserId: String = ""
+    private val _pendingInvitations = MutableStateFlow<List<GameInvitationEntryDto>>(emptyList())
     /** Match ids seen for the open room, so an unfiltered match event can be attributed locally. */
     private val knownMatchIds = ConcurrentHashMap.newKeySet<String>()
 
     // In-memory TTL caches to eliminate redundant Supabase Free Plan REST reads
     private val leaderboardCache = ConcurrentHashMap<String, TimedCacheEntry<List<LeaderboardEntryDto>>>()
     private var tournamentCache: TimedCacheEntry<List<TournamentDto>>? = null
-    private var friendRequestCache: TimedCacheEntry<List<FriendRequestDto>>? = null
     private val matchQuestionCache = ConcurrentHashMap<String, List<MatchQuestionDto>>()
     private val submittedAnswerKeys = ConcurrentHashMap.newKeySet<String>()
 
@@ -195,7 +201,6 @@ class SupabaseClient(
         sessionStore.clear()
         leaderboardCache.clear()
         tournamentCache = null
-        friendRequestCache = null
         matchQuestionCache.clear()
         submittedAnswerKeys.clear()
         disconnectRealtime()
@@ -834,45 +839,166 @@ class SupabaseClient(
             }
         }
 
-    override suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>> =
-        getRestList("/users?or=(player_code.ilike.*${query.trim()}*,email.ilike.*${query.trim()}*)&select=id,player_code,user_profiles(display_name,level,total_xp)&limit=15")
+    // =====================================================================================
+    // Friend system - every call is one SECURITY DEFINER function from migration 010
+    // -------------------------------------------------------------------------------------
+    // Before migration 010 these three calls could never have worked: `authenticated` held no
+    // SELECT, INSERT, UPDATE or DELETE privilege on friends/friend_requests, `public.users` is not
+    // readable at all, and `friends` has no INSERT policy. The old searchPlayers also filtered on
+    // pattern-matched on the email column as well, which would have leaked email addresses had the
+    // grant existed.
+    // =====================================================================================
 
-    override suspend fun sendFriendRequest(receiverId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isConfigured || !isSignedIn()) return@withContext Result.failure(IllegalStateException("Not signed in"))
-        runCatching {
-            val payload = buildJsonObject {
-                put("sender_id", getUserId())
-                put("receiver_id", receiverId)
-                put("status", "PENDING")
-            }.toString()
-            val req = Request.Builder()
-                .url(SupabaseEndpoints.table(activeUrl, "friend_requests"))
-                .addHeader("apikey", activeAnonKey)
-                .addHeader("Authorization", "Bearer ${getAccessToken()}")
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                usageTracker.recordApiCall((payload.length + raw.length).toLong())
-                if (!resp.isSuccessful) error("Request failed: ${resp.code}")
-            }
-        }
+    override suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>> {
+        val code = query.trim()
+        if (code.isEmpty()) return Result.success(emptyList())
+        return callRpc<PlayerSearchResultDto>(
+            "find_player_by_code",
+            buildJsonObject { put("p_player_code", code) }
+        ).map { found -> if (found.found) listOf(found.toFriendSearchDto()) else emptyList() }
     }
 
-    override suspend fun fetchIncomingRequests(forceRefresh: Boolean): Result<List<FriendRequestDto>> {
+    override suspend fun sendFriendRequest(receiverId: String): Result<FriendRequestResultDto> =
+        callRpc("send_friend_request", buildJsonObject { put("p_receiver_id", receiverId) })
+
+    override suspend fun respondToFriendRequest(
+        requestId: String,
+        accept: Boolean
+    ): Result<FriendRespondResultDto> =
+        callRpc(
+            "respond_to_friend_request",
+            buildJsonObject {
+                put("p_request_id", requestId)
+                put("p_accept", accept)
+            }
+        )
+
+    override suspend fun fetchFriends(forceRefresh: Boolean): Result<List<FriendEntryDto>> =
+        callRpc("list_friends", buildJsonObject { })
+
+    override suspend fun fetchFriendRequests(direction: String): Result<List<FriendRequestEntryDto>> =
+        callRpc("list_friend_requests", buildJsonObject { put("p_direction", direction) })
+
+    override suspend fun sendGameInvitation(
+        receiverId: String,
+        gameMode: String,
+        balloonSpeed: Int
+    ): Result<InvitationSendResultDto> =
+        callRpc(
+            "send_game_invitation",
+            buildJsonObject {
+                put("p_receiver_id", receiverId)
+                put("p_game_mode", gameMode)
+                put("p_balloon_speed", balloonSpeed)
+            }
+        )
+
+    override suspend fun respondToGameInvitation(
+        invitationId: String,
+        accept: Boolean
+    ): Result<InvitationAcceptDto> =
+        callRpc(
+            "respond_to_game_invitation",
+            buildJsonObject {
+                put("p_invitation_id", invitationId)
+                put("p_accept", accept)
+            }
+        ).onSuccess {
+            // The answer changed a row the other phone is watching, and this phone's own badge must
+            // drop the invitation it just answered.
+            refreshPendingInvitations()
+        }
+
+    override suspend fun cancelGameInvitation(invitationId: String): Result<InvitationCancelResultDto> =
+        callRpc("cancel_game_invitation", buildJsonObject { put("p_invitation_id", invitationId) })
+            .onSuccess { refreshPendingInvitations() }
+
+    override suspend fun fetchGameInvitations(): Result<List<GameInvitationEntryDto>> =
+        callRpc("list_game_invitations", buildJsonObject { })
+
+    // -------------------------------------------------------------------------------------
+    // Friend-system Realtime: its own channel, so it never disturbs the room channel a player
+    // may already be sitting in. Migration 010 published friend_requests, friends and
+    // game_invitations to supabase_realtime with REPLICA IDENTITY FULL; migration 004 had removed
+    // friend_requests from the publication, which is why nothing ever arrived before.
+    // -------------------------------------------------------------------------------------
+
+    override val pendingInvitations: StateFlow<List<GameInvitationEntryDto>> =
+        _pendingInvitations.asStateFlow()
+
+    override fun connectRealtimeSocial() {
+        if (!isConfigured || !isSignedIn()) return
         val uid = getUserId()
-        if (uid.isBlank()) return Result.success(emptyList())
-        val now = System.currentTimeMillis()
-        val cached = friendRequestCache
-        if (!forceRefresh && cached != null && now < cached.expiresAtMillis) {
-            usageTracker.recordCacheHit()
-            return Result.success(cached.value)
+        if (uid.isBlank()) return
+        if (socialUserId == uid && socialSocket != null) {
+            refreshPendingInvitations()
+            return
         }
-        val res = getRestList<FriendRequestDto>("/friend_requests?receiver_id=eq.$uid&status=eq.PENDING")
-        res.onSuccess {
-            friendRequestCache = TimedCacheEntry(it, now + FRIEND_REQ_CACHE_TTL_MS)
+        socialUserId = uid
+        socialSocket?.cancel()
+        val request = Request.Builder()
+            .url(SupabaseEndpoints.realtime(activeUrl, activeAnonKey))
+            .build()
+        socialSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                usageTracker.recordRealtimeConnectionOpened()
+                webSocket.send(RealtimeProtocol.socialJoinMessage(uid, getAccessToken()).toString())
+                // An invitation that arrived while the socket was closed must not be missed: read
+                // the authoritative list the moment the channel opens.
+                refreshPendingInvitations()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (!RealtimeProtocol.isChangeFrame(text)) return
+                // A Realtime event is a HINT, never the answer. Re-reading Supabase is what makes a
+                // delayed, duplicated, out-of-order or dropped frame harmless.
+                refreshPendingInvitations()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                socialSocket = null
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                socialSocket = null
+            }
+        })
+        socialHeartbeatJob?.cancel()
+        socialHeartbeatJob = wsScope.launch {
+            var ref = SOCIAL_HEARTBEAT_REF_START
+            while (socialUserId == uid) {
+                delay(SOCIAL_HEARTBEAT_MS)
+                if (socialUserId != uid) break
+                ref += 1
+                socialSocket?.send(RealtimeProtocol.heartbeatMessage(ref.toString()).toString())
+                // Belt and braces: even if every frame were lost, the badge self-corrects.
+                refreshPendingInvitations()
+            }
         }
-        return res
+        refreshPendingInvitations()
+    }
+
+    override fun disconnectRealtimeSocial() {
+        socialUserId = ""
+        socialHeartbeatJob?.cancel()
+        socialHeartbeatJob = null
+        socialSocket?.cancel()
+        socialSocket = null
+    }
+
+    override fun refreshPendingInvitations() {
+        if (!isConfigured || !isSignedIn()) {
+            _pendingInvitations.value = emptyList()
+            return
+        }
+        // Concurrent calls are conflated: a burst of events produces one refresh, not six.
+        if (socialRefreshJob?.isActive == true) return
+        socialRefreshJob = wsScope.launch {
+            fetchGameInvitations().onSuccess { list ->
+                _pendingInvitations.value =
+                    list.filter { it.direction == "INCOMING" && it.status == "PENDING" }
+            }
+        }
     }
 
     override suspend fun isCurrentUserAdmin(): Result<Boolean> =
@@ -1155,7 +1281,8 @@ class SupabaseClient(
     companion object {
         const val LEADERBOARD_CACHE_TTL_MS = 60_000L
         const val TOURNAMENT_CACHE_TTL_MS = 300_000L
-        const val FRIEND_REQ_CACHE_TTL_MS = 15_000L
+        /** Phoenix keep-alive for the friend-system channel, which has no room heartbeat of its own. */
+        const val SOCIAL_HEARTBEAT_MS = 30_000L
 
         /** Treat a token as expired 30s early so in-flight requests never carry a dead JWT. */
         const val SESSION_EXPIRY_SAFETY_MS = 30_000L
@@ -1172,5 +1299,8 @@ class SupabaseClient(
          * a brief network blip or a slow phone can never make an opponent look like they left.
          */
         const val DB_HEARTBEAT_MS = 10_000L
+
+        /** Refs for the social channel start above the room channel's so the two never collide. */
+        const val SOCIAL_HEARTBEAT_REF_START = 1000
     }
 }
