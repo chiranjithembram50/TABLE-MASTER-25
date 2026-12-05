@@ -301,7 +301,48 @@ that `index.html` sits at the domain root. Do not upload `web/tests/` or
 *Any other static host* works the same way (Vercel, Render, Firebase Hosting,
 S3+CloudFront). The only hard requirement is **HTTPS on a domain you control**.
 
-### 6.1 After deploying — finish the loop
+### 6.1 Redeploying after a configuration change (read this if the live site still shows the old config)
+
+A push to the production branch is what makes Cloudflare Pages rebuild. Verified on
+2026-12-05: after the real configuration was committed, the live origin still served
+the **placeholder** `config.js` more than ten minutes later, which means that
+project is not rebuilding from this branch automatically. Check these in order:
+
+1. **Is a build running?** Cloudflare dashboard → *Workers & Pages* →
+   **table-master-25-auth** → **Deployments**. A static build takes under a minute;
+   the commit SHA and branch are listed per deployment. If the newest deployment is
+   an older commit, the Git connection is not on this branch.
+2. **Which branch is production?** → **Settings → Builds & deployments → Production
+   branch**. It must be `arena/dbf0ce98-table-master-25` (the branch that contains
+   `web/`; `main` has no `web/` folder at all, so it cannot be the source). Change it
+   there if needed, then push again or press **Retry deployment**.
+3. **Is it a direct-upload project instead?** If the project was created with
+   *Upload assets* / `wrangler pages deploy`, Git pushes never deploy anything.
+   Redeploy from a machine with Cloudflare access:
+
+   ```bash
+   npm i -g wrangler          # or: npx wrangler
+   wrangler login             # browser auth; never paste an API token into this repo
+   wrangler pages deploy web --project-name=table-master-25-auth
+   ```
+
+   Upload the **contents of `web/`** so `index.html` sits at the domain root.
+4. **Build settings** must stay: Build command *(empty)* · Output directory `web` ·
+   Framework preset *None*. A build command such as `npm run build` fails here —
+   there is no root `package.json` and nothing to compile — and Cloudflare keeps
+   serving the last successful deployment when a build fails, which looks exactly
+   like "my change did not go live".
+5. **Confirm it worked** (a cache-buster avoids a stale edge copy):
+
+   ```bash
+   curl -s "https://table-master-25-auth.pages.dev/config.js?v=$(date +%s)" | grep supabaseUrl
+   # expected: supabaseUrl: 'https://rezwxgyjnpwvcpredsfj.supabase.co',
+   ```
+
+   Then open <https://table-master-25-auth.pages.dev> — the verification-pending
+   page must appear, **not** "THIS PAGE IS NOT CONFIGURED YET".
+
+### 6.2 After deploying — finish the loop
 
 1. Put the deployed URL into Supabase → Authentication → URL Configuration
    (**Site URL** and **Redirect URLs**, §4.1).
@@ -317,7 +358,7 @@ S3+CloudFront). The only hard requirement is **HTTPS on a domain you control**.
 > What has **not** been done: the three branded email templates are still the
 > Supabase defaults (§5 — the connector API cannot write them, so they must be
 > pasted in the dashboard), and **no real verification or password-reset email has
-> been sent or clicked**. Until §6.1 steps 3–4 are completed with an actual inbox,
+> been sent or clicked**. Until §6.2 steps 3–4 are completed with an actual inbox,
 > treat email verification and password reset as *unverified*, even though every
 > automated and simulated check passes.
 

@@ -85,7 +85,12 @@ this repository, and `web/scripts/check-site.mjs` fails CI if one is ever commit
 
 **Setup (full step-by-step in [`web/README.md`](web/README.md)):**
 1. ✅ **Done** — `web/config.js` holds the project URL and the public publishable key.
-2. ✅ **Done** — deployed to Cloudflare Pages at the origin above.
+2. ✅ **Done** — deployed to Cloudflare Pages at the origin above. ⚠️ **A redeploy is
+   required for step 1 to go live**: the production site was still serving the placeholder
+   `config.js` after this change was pushed, so the Pages project is not rebuilding from
+   this branch on its own. Follow [`web/README.md` §6.1](web/README.md) — check
+   *Deployments* and the *Production branch*, or re-upload with
+   `wrangler pages deploy web --project-name=table-master-25-auth`.
 3. ✅ **Done** — Supabase *Site URL* = `https://table-master-25-auth.pages.dev` and
    *Redirect URLs* = that origin **and** `tablemaster25://auth-callback`.
 4. ⬜ **Manual step left** — Supabase → **Authentication → Email Templates**: paste each of the
