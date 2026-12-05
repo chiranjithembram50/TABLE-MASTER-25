@@ -63,11 +63,23 @@ website, which:
   `GET /auth/v1/user` → **EMAIL VERIFIED SUCCESSFULLY** → *OPEN TABLE MASTER 25*
   (token-free deep link `tablemaster25://auth-callback?type=signup&verified=1`).
 - `type=recovery` → **RESET YOUR PASSWORD** form → `PUT /auth/v1/user` →
-  **PASSWORD CHANGED SUCCESSFULLY** → *BACK TO TABLE MASTER 25*
+  **PASSWORD RESET SUCCESSFUL** → *RETURN TO TABLE MASTER 25*
   (`tablemaster25://auth-callback?type=recovery&completed=1`).
-- expired / already-used / invalid token → branded error page with **REQUEST A NEW
-  VERIFICATION EMAIL** (`POST /auth/v1/resend`) or **REQUEST A NEW RESET EMAIL**
-  (`POST /auth/v1/recover`).
+- expired / already-used / invalid token → branded error page whose actions
+  depend on which flow the link came from: a **RESET** link offers only
+  **REQUEST A NEW RESET EMAIL** (`POST /auth/v1/recover`), a **SIGNUP** link
+  offers only **REQUEST A NEW VERIFICATION EMAIL** (`POST /auth/v1/resend`), and
+  an unmarked link offers both.
+
+  This matters because GoTrue's `prepErrorRedirectURL()` writes only
+  `error_code`, `error_description` and `sb` — it **drops `type`** — so a failed
+  reset link is otherwise indistinguishable from a failed verification link.
+  Offering the wrong one is not just confusing: `POST /auth/v1/resend` with
+  `type=signup` answers `200 {}` and sends **no email at all** for an address
+  that is already confirmed, which is exactly the "the new reset email never
+  arrives" symptom. The website therefore appends `?flow=recovery` to the
+  `redirect_to` it sends with every recovery request, and that marker survives
+  both the success and the failure redirect.
 
 **Never hand-build the link** from `{{ .RedirectTo }}` or `{{ .TokenHash }}`:
 Supabase renders templates with Go's `html/template`, which escapes and normalises

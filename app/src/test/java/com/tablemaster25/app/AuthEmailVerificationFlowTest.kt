@@ -21,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -122,9 +123,107 @@ class AuthEmailVerificationFlowTest {
     }
 
     @Test
-    fun recoveryRedirectToReturnsTheNormalizedOriginOrNothing() {
-        assertEquals("https://verify.example.com", AuthWebsite.recoveryRedirectTo("https://verify.example.com/"))
+    fun recoveryRedirectToReturnsTheNormalizedOriginPlusTheRecoveryMarker() {
+        assertEquals(
+            "https://verify.example.com/?flow=recovery",
+            AuthWebsite.recoveryRedirectTo("https://verify.example.com/")
+        )
         assertEquals("", AuthWebsite.recoveryRedirectTo("not a url at all"))
+        assertEquals("", AuthWebsite.recoveryRedirectTo(""))
+    }
+
+    @Test
+    fun theRecoveryMarkerCarriesNoTokenAndStaysOnTheConfiguredOrigin() {
+        val value = AuthWebsite.recoveryRedirectTo("https://verify.example.com/some/path?x=1#frag")
+        assertEquals(
+            "the path survives and the marker replaces the old query and fragment",
+            "https://verify.example.com/some/path?flow=recovery",
+            value
+        )
+        assertTrue("the marker must be the only query parameter", value.endsWith("?flow=recovery"))
+        assertFalse("a path must not gain a double slash", value.contains("//?"))
+        assertTrue(value.startsWith("https://verify.example.com"))
+        for (forbidden in listOf("access_token", "refresh_token", "token_hash", "code_verifier", "@")) {
+            assertFalse("$value must not contain $forbidden", value.contains(forbidden))
+        }
+    }
+
+    /**
+     * Same convention as AdminAccessControlAndUsageTrackerTest: some guarantees
+     * are wording guarantees, so they are pinned against the source. A ViewModel
+     * unit test would need coroutines-test/turbine, which this project does not
+     * depend on.
+     */
+    private fun sourceFile(relativePath: String): File? = listOf(
+        File("app/src/main/java/$relativePath"),
+        File("src/main/java/$relativePath"),
+        File("../app/src/main/java/$relativePath")
+    ).firstOrNull { it.exists() }
+
+    @Test
+    fun theAppNeverClaimsThePasswordChangedBeforeTheWebsiteConfirmsIt() {
+        val viewModel = sourceFile("com/tablemaster25/app/ui/AppViewModel.kt")
+        assertNotNull("AppViewModel must exist", viewModel)
+        val src = viewModel!!.readText()
+
+        // Success is only reported for the completed deep link, which the website
+        // sends AFTER Supabase confirmed PUT /auth/v1/user.
+        assertTrue(
+            "the completed reset callback must use the exact success wording",
+            src.contains("\"PASSWORD RESET SUCCESSFUL. Tap Sign In and use your new password.\"")
+        )
+        assertFalse(
+            "the old wording must be gone everywhere in the app",
+            src.contains("PASSWORD CHANGED SUCCESSFULLY")
+        )
+
+        // Requesting the email must stay honest: no claim of a changed password,
+        // and no promise that the address exists.
+        val requestBlock = src.substringAfter("fun requestPasswordReset(email: String)")
+            .substringBefore("fun signOutCloud()")
+        assertTrue("requesting must tell the player to check their email", requestBlock.contains("Check your email."))
+        assertTrue(
+            "requesting must not claim the address has an account",
+            requestBlock.contains("has a TABLE MASTER 25 account")
+        )
+        assertTrue(
+            "requesting must say the password is unchanged until the page is finished",
+            requestBlock.contains("Your password is unchanged until you finish that page.")
+        )
+        assertTrue(
+            "the 60 second SMTP frequency limit must be disclosed, so a missing email is not a mystery",
+            requestBlock.contains("one reset email per address per minute")
+        )
+        assertFalse(
+            "requesting must never report success wording",
+            requestBlock.contains("PASSWORD RESET SUCCESSFUL")
+        )
+    }
+
+    @Test
+    fun recoveryAlwaysUsesTheRecoverEndpointAndNeverTheSignupResendEndpoint() {
+        val client = sourceFile("com/tablemaster25/app/data/remote/SupabaseClient.kt")
+        assertNotNull("SupabaseClient must exist", client)
+        val src = client!!.readText()
+
+        val recoverBlock = src.substringAfter("override suspend fun recoverPassword(")
+            .substringBefore("override suspend fun resendVerificationEmail(")
+        assertTrue(
+            "a recovery email must be requested from /recover",
+            recoverBlock.contains("SupabaseEndpoints.recover(activeUrl)")
+        )
+        assertFalse(
+            "/resend with type=signup silently sends nothing for a confirmed address",
+            recoverBlock.contains("SupabaseEndpoints.resend(")
+        )
+        assertTrue(
+            "the recovery redirect must go through recoveryRedirectTo so the marker is never forgotten",
+            recoverBlock.contains("AuthWebsite.recoveryRedirectTo(redirectTo)")
+        )
+        assertFalse(
+            "redirect_to must not be sent in the JSON body, GoTrue ignores it there",
+            recoverBlock.contains("put(\"redirect_to\"")
+        )
     }
 
     @Test
@@ -270,7 +369,7 @@ class AuthEmailVerificationFlowTest {
 
         assertTrue(result.isSuccess)
         assertEquals(listOf("/auth/v1/recover"), requestedPaths)
-        assertEquals("https://verify.example.com", redirectHeaders.first())
+        assertEquals("https://verify.example.com/?flow=recovery", redirectHeaders.first())
         assertEquals("""{"email":"kid@test.com"}""", requestedBodies.first())
         assertFalse(
             "GoTrue ignores redirect_to inside the JSON body, so it must not be sent there",

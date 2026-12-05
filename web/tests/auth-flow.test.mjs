@@ -12,10 +12,12 @@ import {
   ActionId,
   Page,
   REQUIRED_COPY,
+  linkFlowContext,
   planAfterPasswordUpdate,
   planAfterTokenVerification,
   planAuthFlow,
   planPendingAfterRequest,
+  planRecoverySessionLost,
   rateLimitReason,
 } from '../assets/js/auth-flow.js';
 
@@ -154,7 +156,7 @@ describe('(C) password reset page', () => {
     assert.equal(view.heading, REQUIRED_COPY.resetDoneHeading);
     assert.equal(view.message, REQUIRED_COPY.resetDoneMessage);
     assert.deepEqual(actionIds(view), [ActionId.OPEN_APP_RESET_DONE]);
-    assert.equal(view.actions[0].label, 'BACK TO TABLE MASTER 25');
+    assert.equal(view.actions[0].label, 'RETURN TO TABLE MASTER 25');
   });
 
   test('a completed reset reported by the app shows the same confirmation', () => {
@@ -246,5 +248,95 @@ describe('website configuration and app hand-off', () => {
       assert.equal(view.showBranding, true);
       assert.equal(/supabase/i.test(`${view.heading} ${view.message}`), false, 'Supabase must not be named in player-facing copy');
     }
+  });
+});
+
+describe('a failed link is classified by flow, so a reset link never asks for a verification email', () => {
+  test('a valid recovery link shows ONLY the two password fields and the reset button', () => {
+    const view = plan(`${SITE}/?flow=recovery#access_token=rec.token.here&type=recovery&expires_in=3600`);
+    assert.equal(view.page, Page.RESET);
+    assert.equal(view.heading, REQUIRED_COPY.resetHeading);
+    assert.deepEqual(
+      view.fields.map((field) => field.id),
+      ['password', 'confirmPassword'],
+    );
+    assert.deepEqual(actionIds(view), [ActionId.SUBMIT_RESET], 'no email field and no extra request button');
+    assert.equal(view.actions[0].label, 'RESET PASSWORD');
+    assert.equal(view.recoverySession.accessToken, 'rec.token.here');
+    assert.equal(view.recoverySession.expiresIn, 3600, 'the real token lifetime is kept, not a hard-coded guess');
+  });
+
+  test('an expired RESET link offers only a new reset email', () => {
+    const view = plan(
+      `${SITE}/?flow=recovery#error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired&sb=`,
+    );
+    assert.equal(view.page, Page.ERROR);
+    assert.equal(view.heading, 'THIS LINK HAS EXPIRED');
+    assert.deepEqual(actionIds(view), [ActionId.REQUEST_NEW_RESET, ActionId.SIGN_IN_HELP]);
+    assert.match(view.detail, /new password reset link is required/i);
+    assert.deepEqual(view.fields, [], 'the error page must not ask for an email address');
+    assert.equal(view.linkContext, 'recovery');
+  });
+
+  test('type=recovery identifies the flow even without the marker', () => {
+    const view = plan(`${SITE}/?error_code=refresh_token_already_used&type=recovery`);
+    assert.deepEqual(actionIds(view), [ActionId.REQUEST_NEW_RESET, ActionId.SIGN_IN_HELP]);
+  });
+
+  test('an unmarked, ambiguous failure offers BOTH requests, reset first', () => {
+    const view = plan(`${SITE}/?error_code=otp_expired&error_description=Token+has+expired`);
+    assert.deepEqual(actionIds(view), [
+      ActionId.REQUEST_NEW_RESET,
+      ActionId.RESEND_VERIFICATION,
+      ActionId.SIGN_IN_HELP,
+    ]);
+    assert.equal(view.actions[1].style, 'secondary');
+    assert.match(view.detail, /single-use/i);
+    assert.match(view.detail, /resetting your password/i);
+    assert.equal(view.linkContext, 'unknown');
+  });
+
+  test('an explicitly signup failure never offers a reset email', () => {
+    const view = plan(`${SITE}/?error_code=otp_expired&type=signup`);
+    assert.deepEqual(actionIds(view), [ActionId.RESEND_VERIFICATION, ActionId.SIGN_IN_HELP]);
+    assert.equal(view.linkContext, 'signup');
+  });
+
+  test('a replayed RESET link in the same browser is refused as a reset link', () => {
+    const view = plan(`${SITE}/?flow=recovery#access_token=rec.token.here&type=recovery`, { alreadyConsumed: true });
+    assert.equal(view.page, Page.ERROR);
+    assert.equal(view.heading, 'THIS LINK HAS ALREADY BEEN USED');
+    assert.deepEqual(actionIds(view), [ActionId.REQUEST_NEW_RESET, ActionId.SIGN_IN_HELP]);
+  });
+
+  test('a replayed VERIFICATION link is still refused as a verification link', () => {
+    const view = plan(`${SITE}/?token_hash=${'a'.repeat(56)}&type=signup`, { alreadyConsumed: true });
+    assert.equal(view.heading, 'THIS LINK HAS ALREADY BEEN USED');
+    assert.deepEqual(actionIds(view), [ActionId.RESEND_VERIFICATION, ActionId.SIGN_IN_HELP]);
+  });
+
+  test('reset-session error codes identify the flow on their own', () => {
+    assert.equal(linkFlowContext(parseAuthRedirect(`${SITE}/?error_code=session_expired`), { code: 'session_expired' }), 'recovery');
+    assert.equal(linkFlowContext(parseAuthRedirect(`${SITE}/?error_code=session_not_found`), { code: 'session_not_found' }), 'recovery');
+    assert.equal(linkFlowContext(parseAuthRedirect(`${SITE}/?error_code=otp_expired`), { code: 'otp_expired' }), 'unknown');
+    assert.equal(linkFlowContext(parseAuthRedirect(`${SITE}/?flow=recovery`), null), 'recovery');
+  });
+
+  test('a recovery link opened where its session does not live explains itself', () => {
+    const view = planRecoverySessionLost();
+    assert.equal(view.page, Page.ERROR);
+    assert.equal(view.tone, 'error');
+    assert.match(view.message, /was not changed/i, 'it must never imply the password was reset');
+    assert.match(view.message, /no longer holds the reset session/i);
+    assert.deepEqual(actionIds(view), [ActionId.REQUEST_NEW_RESET, ActionId.SIGN_IN_HELP]);
+    assert.deepEqual(view.fields, []);
+    assert.equal(view.linkContext, 'recovery');
+  });
+
+  test('the confirmation page uses the exact required wording', () => {
+    const view = planAfterPasswordUpdate({});
+    assert.equal(view.heading, 'PASSWORD RESET SUCCESSFUL');
+    assert.equal(view.actions[0].label, 'RETURN TO TABLE MASTER 25');
+    assert.deepEqual(actionIds(view), [ActionId.OPEN_APP_RESET_DONE]);
   });
 });

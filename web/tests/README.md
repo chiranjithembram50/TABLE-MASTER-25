@@ -14,12 +14,13 @@ npm run check # static security gate
 
 | File | What it proves |
 | --- | --- |
-| `auth-core.test.mjs` | Real GoTrue callback shapes are parsed correctly (implicit-flow session in the fragment, PKCE `?code=`, `error_code`/`error_description` in query *and* fragment, `?token=<hash>` links, token-free app notices). Error codes map to branded copy with the right next action. URLs are scrubbed. A token can only be consumed once. Rate limiting works. Password rules match the app. Project URLs with `/rest/v1` are normalised. Deep links contain no tokens. A privileged key is rejected. |
-| `auth-flow.test.mjs` | Every callback produces the right page: (A) success, (B) error, (C) reset, (D) pending — with the exact headings and messages from the brief, and with valid actions only. |
+| `auth-core.test.mjs` | Real GoTrue callback shapes are parsed correctly (implicit-flow session in the fragment, PKCE `?code=`, `error_code`/`error_description` in query *and* fragment, `?token=<hash>` links, token-free app notices). Error codes map to branded copy with the right next action. URLs are scrubbed — but the `?flow=recovery` marker deliberately survives scrubbing and refresh, because it carries no token, no code and no personal data. A token can only be consumed once. Rate limiting works. Password rules match the app. Project URLs with `/rest/v1` are normalised. Deep links contain no tokens. A privileged key is rejected. |
+| `auth-flow.test.mjs` | Every callback produces the right page: (A) success, (B) error, (C) reset, (D) pending — with the exact headings and messages from the brief, and with valid actions only. A failed link is classified by flow (`linkFlowContext`): a **reset** link offers only a new reset email, a **signup** link only a new verification email, an unmarked link both, and a replayed link is classified the same way. A valid recovery link yields exactly two fields and one button. |
+| `reset-form.test.mjs` | **The reset form a player actually submits.** Boots the real `site.js`, fills both fields and fires the form's `submit` event up to three times in one tick: proves the double-submit guard sends exactly **one** `PUT /auth/v1/user` with `{password}` and the recovery `Bearer` token, that a refresh after success still shows the success page, that a server refusal keeps the session and re-shows the form with the reason inline, that a server-expired session is explained as a new-link problem, that mismatched or too-short passwords never reach Supabase, and that an expired reset link offers only **REQUEST A NEW RESET EMAIL**. |
 | `supabase-auth.test.mjs` | Exact endpoints, methods, headers (`apikey`, `Authorization`, `redirect_to` **as a header**) and bodies (`{type, token_hash}` only on `/verify`, `{type:"signup",email}` on `/resend`, `{email}` on `/recover`, `{password}` on `PUT /user`). Error mapping for expired / already-used / weak-password / session-expired / rate-limited / 500 / offline / timeout. Refuses to run unconfigured. |
 | `site-integrity.test.mjs` | Branding, no Supabase naming in player-visible text, relative asset paths, app palette, logo colours match the launcher icon, preview mode cannot call Supabase, email templates use only supported variables and never expose `.SiteURL`, documentation covers every required configuration step, and the shipped `config.js` holds a real project URL with a **public** key. |
 | `site-config.test.mjs` | The production configuration itself: it points at project `rezwxgyjnpwvcpredsfj`, passes `validateConfig()`, is accepted by the auth client, sends `apikey` = the public key and `Authorization` = the player's token, builds every endpoint once, matches the Android app's password rule and deep link, and refuses to let `write-config.mjs` publish a secret key. This is the regression suite for the "THIS PAGE IS NOT CONFIGURED YET" incident. |
-| `site-render.test.mjs` | Boots the real `site.js` in a DOM stub and asserts what a player sees on every page, that tokens are scrubbed from the address bar, that session storage keeps only an irreversible fingerprint, and — since the config is now real — that the rendered page would call `https://rezwxgyjnpwvcpredsfj.supabase.co/auth/v1/user`. The stub's recording `fetch` means **no test ever touches the network**. |
+| `site-render.test.mjs` | Boots the real `site.js` in a DOM stub and asserts what a player sees on every page, that tokens are scrubbed from the address bar, that session storage keeps only an irreversible fingerprint, and — since the config is now real — that the rendered page would call `https://rezwxgyjnpwvcpredsfj.supabase.co/auth/v1/user`. It also renders the `?demo=reset-error` page, which reproduces the redirect GoTrue really sends for a failed reset link. The stub's recording `fetch` means **no test ever touches the network**. |
 | `email-templates.test.mjs` | The three Supabase email templates: supported variables only, `{{ .ConfirmationURL }}` exactly once, branding/colours, mobile layout, no backend leakage, the simulated GoTrue 303 redirect chain landing on this site, and every button label quoted in an email existing verbatim in the app. |
 
 These are **simulated** tests: a fake `fetch` records what the browser would send.
@@ -91,6 +92,14 @@ are correct), but the inbox copy is not TABLE MASTER 25 branded.
 
 ### 2.2 Forgot password → reset → sign in
 
+Steps 3–6, 8 and 9 of this table are **also automated** in Layer 1
+(`reset-form.test.mjs`, `auth-flow.test.mjs`) against a scripted `fetch`, so a
+regression in the form, the double-submit guard, the error pages or the flow
+classification fails CI. What only a real run can prove is what Layer 1 cannot
+reach: that Supabase **accepts** the request, that the email **arrives**, that the
+deep link **opens the installed app**, and that the new password really signs in
+on a device while the old one is rejected.
+
 | # | Step | Expected result |
 | --- | --- | --- |
 | 1 | App → Profile & Settings → Cloud Account & Sync → **Reset Password** with the verified email | "Password reset link sent to …" |
@@ -98,8 +107,8 @@ are correct), but the inbox copy is not TABLE MASTER 25 branded.
 | 3 | Tap the button | Page **(C)**: **RESET YOUR PASSWORD**, New Password + Confirm New Password, both with SHOW/HIDE toggles. |
 | 4 | Type mismatching passwords → **RESET PASSWORD** | Inline "Passwords do not match." No request is sent. |
 | 5 | Type a 3-character password | Inline "Password must be at least 6 characters (currently 3)." |
-| 6 | Type a matching, strong password → **RESET PASSWORD** | Success page: **PASSWORD CHANGED SUCCESSFULLY** + **BACK TO TABLE MASTER 25**. |
-| 7 | Tap **BACK TO TABLE MASTER 25** | The app opens; sign in with the **new** password succeeds, the old password fails. |
+| 6 | Type a matching, strong password → **RESET PASSWORD** | Success page: **PASSWORD RESET SUCCESSFUL** + **RETURN TO TABLE MASTER 25**. |
+| 7 | Tap **RETURN TO TABLE MASTER 25** | The app opens; sign in with the **new** password succeeds, the old password fails. |
 | 8 | Reload the reset page / tap the email link again | "THIS RESET LINK HAS EXPIRED" or "already been used" — never a second password change. |
 | 9 | Repeat steps 1–3 twice within a minute | The third request is rate limited with a clear message, both client-side and by Supabase. |
 | 10 | Airplane mode → tap **RESET PASSWORD** | "No internet connection" style error, password unchanged, retry works. |

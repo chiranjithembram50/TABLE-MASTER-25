@@ -171,7 +171,11 @@ describe('the requests the configured website sends', () => {
     recorded.length = 0;
     await client().requestPasswordReset('player@example.com', DEPLOYED_ORIGIN);
     assert.equal(recorded[0].url, `${PROJECT_URL}/auth/v1/recover`);
-    assert.equal(recorded[0].init.headers.redirect_to, DEPLOYED_ORIGIN);
+    // The marker is what lets this site recognise a FAILED reset link: GoTrue's
+    // prepErrorRedirectURL() writes error_code/error_description/sb and drops
+    // `type`, so without it an expired reset link looks like an expired
+    // verification link and the player is offered the wrong request.
+    assert.equal(recorded[0].init.headers.redirect_to, `${DEPLOYED_ORIGIN}/?flow=recovery`);
     assert.equal(JSON.parse(recorded[0].init.body).redirect_to, undefined, 'a JSON-body redirect_to is ignored by GoTrue');
   });
 

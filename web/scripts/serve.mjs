@@ -34,7 +34,7 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-const DEMO_LINKS = ['pending', 'success', 'error', 'reset', 'reset-done', 'app', 'unconfigured'];
+const DEMO_LINKS = ['pending', 'success', 'error', 'reset', 'reset-done', 'reset-error', 'app', 'unconfigured'];
 
 async function send(res, status, body, type) {
   res.writeHead(status, {

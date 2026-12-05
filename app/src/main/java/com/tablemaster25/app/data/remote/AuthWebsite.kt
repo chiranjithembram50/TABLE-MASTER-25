@@ -72,10 +72,42 @@ object AuthWebsite {
     fun resolve(override: String? = null): String = normalize(override ?: buildConfigUrl)
 
     /**
+     * Query marker appended to a recovery `redirect_to`, e.g.
+     * `https://site.example/?flow=recovery`.
+     *
+     * WHY IT EXISTS: GoTrue answers an email link with a 303 redirect. On success
+     * the fragment carries `type=recovery`, but on FAILURE `prepErrorRedirectURL()`
+     * writes only `error_code`, `error_description` and `sb` - it drops `type`.
+     * A failed reset link is then indistinguishable from a failed verification
+     * link, and the website used to answer it with `request a new VERIFICATION
+     * email`, which calls `/auth/v1/resend` with `type=signup`. For an address
+     * that is already confirmed GoTrue answers `200 {}` and sends **nothing**, so
+     * the player waited for an email that could never arrive.
+     *
+     * The marker survives because `IsRedirectURLValid()` accepts any path/query
+     * whose scheme, host and port match the project Site URL, and
+     * `prepErrorRedirectURL()` only rewrites RawQuery for the PKCE flow (this
+     * project uses the implicit flow: no `code_challenge` is ever sent here).
+     * It carries no token, no code and no personal data.
+     */
+    private const val RECOVERY_FLOW_QUERY = "?flow=recovery"
+
+    /**
      * Value for the `redirect_to` header of a password recovery request, or ""
      * when no website is configured (Supabase then uses its Site URL).
+     *
+     * [normalize] keeps any path, so a bare origin is given the root path and an
+     * existing path is used as it is: the marker is the ONLY query parameter and
+     * no fragment survives, because a `redirect_to` must never carry a token.
+     * This matches `withRecoveryMarker()` in `web/assets/js/auth-core.js`.
      */
-    fun recoveryRedirectTo(override: String? = null): String = resolve(override)
+    fun recoveryRedirectTo(override: String? = null): String {
+        val base = resolve(override)
+        if (base.isEmpty()) return ""
+        val hasPath = base.substringAfter("://").contains('/')
+        val root = if (hasPath) "" else "/"
+        return "$base$root$RECOVERY_FLOW_QUERY"
+    }
 
     /**
      * Deep link the website sends after it confirmed an email address.

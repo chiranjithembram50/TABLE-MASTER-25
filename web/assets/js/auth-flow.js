@@ -46,7 +46,7 @@ const TONE = Object.freeze({ SUCCESS: 'success', ERROR: 'error', INFO: 'info', B
 export const ACTION_LABELS = Object.freeze({
   [ActionId.OPEN_APP]: 'OPEN TABLE MASTER 25',
   [ActionId.OPEN_APP_VERIFIED]: 'OPEN TABLE MASTER 25',
-  [ActionId.OPEN_APP_RESET_DONE]: 'BACK TO TABLE MASTER 25',
+  [ActionId.OPEN_APP_RESET_DONE]: 'RETURN TO TABLE MASTER 25',
   [ActionId.RESEND_VERIFICATION]: 'REQUEST A NEW VERIFICATION EMAIL',
   [ActionId.REQUEST_NEW_RESET]: 'REQUEST A NEW RESET EMAIL',
   [ActionId.SUBMIT_RESET]: 'RESET PASSWORD',
@@ -62,7 +62,7 @@ export const REQUIRED_COPY = Object.freeze({
     'Your email address has been verified successfully. Your TABLE MASTER 25 account is now ready.',
   pendingMessage: 'Please check your email to verify your TABLE MASTER 25 account.',
   resetHeading: 'RESET YOUR PASSWORD',
-  resetDoneHeading: 'PASSWORD CHANGED SUCCESSFULLY',
+  resetDoneHeading: 'PASSWORD RESET SUCCESSFUL',
   resetDoneMessage:
     'Your TABLE MASTER 25 password has been updated. You can now sign in with your new password.',
 });
@@ -70,8 +70,81 @@ export const REQUIRED_COPY = Object.freeze({
 const LINK_EXPIRY_HINT =
   'Verification and reset links are single-use and expire shortly after they are sent. Always open the newest email.';
 
+/** Shown when a PASSWORD RESET link failed: a new recovery link is required. */
+const RECOVERY_LINK_HINT =
+  'A new password reset link is required. Reset links work once and expire one hour after they are sent, so request a new one below and open the newest email.';
+
+/** Shown when the site cannot tell a failed reset link from a failed verification link. */
+const AMBIGUOUS_LINK_HINT =
+  'This link is single-use and expires one hour after it is sent. If you were resetting your password, request a new reset link below; if you were confirming your email address, request a new verification email instead.';
+
+/**
+ * Error codes that can only come from a password-reset session, so they identify
+ * the flow even when GoTrue dropped `type` from the redirect.
+ */
+const RECOVERY_ONLY_ERROR_CODES = Object.freeze(new Set(['session_expired', 'session_not_found']));
+
 function action(id, { style = 'primary' } = {}) {
   return { id, label: ACTION_LABELS[id], style };
+}
+
+/**
+ * Works out which flow a failed (or already-used) link belonged to.
+ *
+ * GoTrue's error redirect carries only `error_code`, `error_description` and `sb`
+ * - it drops `type` - so a failed reset link is indistinguishable from a failed
+ * verification link unless we marked `redirect_to` ourselves. That is what
+ * `?flow=recovery` (see RECOVERY_FLOW_PARAM in auth-core.js) is for.
+ *
+ * @returns {'recovery'|'signup'|'unknown'}
+ */
+export function linkFlowContext(callback, mapped) {
+  const flow = String(callback?.flow || '').toLowerCase();
+  const type = String(callback?.type || '').toLowerCase();
+  if (flow === AuthActionType.RECOVERY || type === AuthActionType.RECOVERY) return 'recovery';
+  if (flow === AuthActionType.SIGNUP || type === AuthActionType.SIGNUP) return 'signup';
+  if (mapped && RECOVERY_ONLY_ERROR_CODES.has(mapped.code)) return 'recovery';
+  return 'unknown';
+}
+
+/**
+ * The one page a player sees when an email link could not be used. The actions
+ * are chosen by flow so a failed RESET link never offers "request a new
+ * VERIFICATION email" - that used to send /auth/v1/resend with type=signup,
+ * which Supabase answers with 200 {} and no email at all for an account whose
+ * address is already confirmed.
+ */
+function linkFailurePage({ mapped, context, used = false }) {
+  const actions = [];
+  if (context !== 'signup') actions.push(action(ActionId.REQUEST_NEW_RESET));
+  if (context !== 'recovery') {
+    actions.push(action(ActionId.RESEND_VERIFICATION, context === 'unknown' ? { style: 'secondary' } : {}));
+  }
+  actions.push(action(ActionId.SIGN_IN_HELP, { style: 'secondary' }));
+
+  const detail = used
+    ? context === 'recovery'
+      ? RECOVERY_LINK_HINT
+      : LINK_EXPIRY_HINT
+    : context === 'recovery'
+      ? RECOVERY_LINK_HINT
+      : context === 'signup'
+        ? LINK_EXPIRY_HINT
+        : AMBIGUOUS_LINK_HINT;
+
+  return {
+    page: Page.ERROR,
+    tone: TONE.ERROR,
+    heading: used ? 'THIS LINK HAS ALREADY BEEN USED' : mapped.title.toUpperCase(),
+    message: used ? 'For your security each verification and reset link works only once.' : mapped.body,
+    detail,
+    serverDetail: !used && mapped.detail && mapped.detail !== mapped.body ? mapped.detail : '',
+    actions,
+    fields: [],
+    showBranding: true,
+    errorCode: mapped.code,
+    linkContext: context,
+  };
 }
 
 /**
@@ -98,16 +171,11 @@ export function planAuthFlow({ callback, configOk = true, configProblem = '', al
   }
 
   if (alreadyConsumed) {
-    return {
-      page: Page.ERROR,
-      tone: TONE.ERROR,
-      heading: 'THIS LINK HAS ALREADY BEEN USED',
-      message: 'For your security each verification and reset link works only once.',
-      detail: LINK_EXPIRY_HINT,
-      actions: [action(ActionId.RESEND_VERIFICATION), action(ActionId.SIGN_IN_HELP, { style: 'secondary' })],
-      fields: [],
-      showBranding: true,
-    };
+    return linkFailurePage({
+      mapped: { title: 'This link has already been used', body: '', code: '', detail: '' },
+      context: linkFlowContext(callback),
+      used: true,
+    });
   }
 
   switch (callback?.kind) {
@@ -195,32 +263,7 @@ export function planAuthFlow({ callback, configOk = true, configProblem = '', al
 
     case CallbackKind.ERROR: {
       const mapped = mapAuthError(callback.errorCode, callback.errorDescription);
-      const isRecoveryError =
-        (callback.type || '') === AuthActionType.RECOVERY ||
-        [ErrorAction.REQUEST_NEW_RESET].includes(mapped.action);
-      const actions = [];
-      if (mapped.action === ErrorAction.RESEND_VERIFICATION || !isRecoveryError) {
-        actions.push(action(ActionId.RESEND_VERIFICATION));
-      }
-      if (mapped.action === ErrorAction.REQUEST_NEW_RESET || isRecoveryError) {
-        actions.push(action(ActionId.REQUEST_NEW_RESET));
-      }
-      actions.push(action(ActionId.SIGN_IN_HELP, { style: 'secondary' }));
-      return {
-        page: Page.ERROR,
-        tone: TONE.ERROR,
-        heading: mapped.title.toUpperCase(),
-        message: mapped.body,
-        // The expiry/single-use explanation is always shown: it is the reason
-        // players land here. The raw server text is kept separate and only
-        // rendered when it adds information.
-        detail: LINK_EXPIRY_HINT,
-        serverDetail: mapped.detail && mapped.detail !== mapped.body ? mapped.detail : '',
-        actions,
-        fields: [],
-        showBranding: true,
-        errorCode: mapped.code,
-      };
+      return linkFailurePage({ mapped, context: linkFlowContext(callback, mapped) });
     }
 
     case CallbackKind.MESSAGE:
@@ -347,6 +390,29 @@ export function planAfterPasswordUpdate({ failure }) {
     actions: [action(ActionId.OPEN_APP_RESET_DONE)],
     fields: [],
     showBranding: true,
+  };
+}
+
+/**
+ * A recovery link was opened in a tab that no longer holds its reset session -
+ * typically a refresh in a different browser, or a link reopened after the tab
+ * was closed. The stored session is deliberately never written to the URL, so
+ * there is nothing to reuse; the player needs the newest email or a new link.
+ * Supabase is not asked to do anything here, and nothing is invalidated.
+ */
+export function planRecoverySessionLost() {
+  return {
+    page: Page.ERROR,
+    tone: TONE.ERROR,
+    heading: 'THIS TAB HAS NO ACTIVE RESET SESSION',
+    message:
+      'Your password was not changed. This tab no longer holds the reset session that belongs to your recovery link, so it cannot set a new password.',
+    detail:
+      'Open the newest password reset email and tap its button again. If you opened that email in another browser or app, finish the reset there - a reset link works in the place it was opened.',
+    actions: [action(ActionId.REQUEST_NEW_RESET), action(ActionId.SIGN_IN_HELP, { style: 'secondary' })],
+    fields: [],
+    showBranding: true,
+    linkContext: 'recovery',
   };
 }
 

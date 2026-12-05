@@ -560,7 +560,7 @@ class AppViewModel(
                     busy = false,
                     busyLabel = "",
                     error = null,
-                    message = "PASSWORD CHANGED SUCCESSFULLY. Tap Sign In and use your new password."
+                    message = "PASSWORD RESET SUCCESSFUL. Tap Sign In and use your new password."
                 )
             }
 
@@ -590,10 +590,19 @@ class AppViewModel(
                 _cloudAuth.update {
                     it.copy(
                         // GoTrue answers 200 even for unknown addresses, so this says
-                        // "requested" and never claims the account exists.
-                        message = "If ${email.trim()} has a TABLE MASTER 25 account, a password reset email " +
-                            "is on its way. Open the RESET MY PASSWORD button in that email, choose a new " +
-                            "password on the TABLE MASTER 25 page, then Sign In here."
+                        // "requested" and never claims the account exists or that the
+                        // password already changed. The button label is quoted exactly
+                        // as web/email-templates/reset-password.html has it - the
+                        // email-templates test pins that, so the app can never name a
+                        // button the email does not have.
+                        // The quoted button label must stay inside ONE string literal:
+                        // web/tests/email-templates.test.mjs matches the raw source.
+                        message = "Check your email. If ${email.trim()} has a TABLE MASTER 25 account, a " +
+                            "password reset email is on its way. Open the RESET MY PASSWORD button in that email - " +
+                            "always the NEWEST one, because an older link stops working as soon as a new one is " +
+                            "sent. You set the new password on the TABLE MASTER 25 page, then Sign In here with " +
+                            "it. Your password is unchanged until you finish that page, and Supabase allows only " +
+                            "one reset email per address per minute."
                     )
                 }
             }

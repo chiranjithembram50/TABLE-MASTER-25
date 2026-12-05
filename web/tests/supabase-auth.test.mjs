@@ -119,12 +119,27 @@ describe('request bodies match the GoTrue API contract', () => {
     const { client, calls } = harness();
     await client.requestPasswordReset('player@example.com', 'https://tablemaster25.example.com');
     assert.deepEqual(JSON.parse(calls[0].init.body), { email: 'player@example.com' });
-    assert.equal(calls[0].init.headers.redirect_to, 'https://tablemaster25.example.com');
+    assert.equal(calls[0].init.headers.redirect_to, 'https://tablemaster25.example.com/?flow=recovery');
     assert.equal(
       JSON.parse(calls[0].init.body).redirect_to,
       undefined,
       'GoTrue reads redirect_to from a header or the query string, not from the JSON body',
     );
+  });
+
+  test('the recovery marker is applied by the client, so a caller cannot forget it', async () => {
+    const { client, calls } = harness();
+    await client.requestPasswordReset('player@example.com', 'https://tablemaster25.example.com/some/path?a=1#frag');
+    assert.equal(
+      calls[0].init.headers.redirect_to,
+      'https://tablemaster25.example.com/some/path?flow=recovery',
+      'the path is kept, but an existing query and fragment are replaced so nothing sensitive can ride along',
+    );
+
+    calls.length = 0;
+    await client.requestPasswordReset('player@example.com', '');
+    assert.equal(calls[0].init.headers.redirect_to, undefined, 'no marker is invented for an empty origin');
+    assert.equal(calls[0].init.headers['Content-Type'], 'application/json');
   });
 
   test('the password update sends only the new password', async () => {

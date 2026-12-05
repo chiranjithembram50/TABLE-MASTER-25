@@ -28,6 +28,7 @@ import {
   scrubSensitiveUrl,
   validateConfig,
   validateNewPassword,
+  RECOVERY_FLOW_VALUE,
 } from './auth-core.js';
 import { SupabaseAuthError, createSupabaseAuthClient } from './supabase-auth.js';
 import {
@@ -37,6 +38,7 @@ import {
   planAfterTokenVerification,
   planAuthFlow,
   planPendingAfterRequest,
+  planRecoverySessionLost,
   rateLimitReason,
 } from './auth-flow.js';
 
@@ -111,9 +113,14 @@ const rateLimiter = createRateLimiter({
 });
 
 const RECOVERY_KEY = 'tm25_recovery_session';
+const RESET_DONE_KEY = 'tm25_reset_completed';
 const fieldNodes = new Map();
 let lastKnownEmail = '';
 let renderGeneration = 0;
+/** Tracks the submit button so it can be disabled while a reset is in flight. */
+let submitButtonNode = null;
+/** Hard re-entry guard: a second tap can never start a second PUT /auth/v1/user. */
+let resetSubmitInFlight = false;
 
 /**
  * PREVIEW MODE (`?demo=<page>`): renders each page with synthetic callback data
@@ -129,6 +136,12 @@ const DEMO_PAGES = Object.freeze({
   error: `${SITE_PLACEHOLDER}/?error_code=otp_expired&error_description=Email+not+confirmed`,
   reset: `${SITE_PLACEHOLDER}/#access_token=preview.only.token&type=recovery`,
   'reset-done': 'tablemaster25://auth-callback?type=recovery&completed=1',
+  // What GoTrue actually sends when a reset link cannot be used: the query keeps
+  // our ?flow=recovery marker and the fragment carries only the error, because
+  // prepErrorRedirectURL() drops `type`.
+  'reset-error':
+    `${SITE_PLACEHOLDER}/?flow=recovery#error_code=otp_expired` +
+    '&error_description=Email+link+is+invalid+or+has+expired&sb=',
   app: `${SITE_PLACEHOLDER}/?code=preview-pkce-code&type=recovery`,
   unconfigured: `${SITE_PLACEHOLDER}/`,
 });
@@ -176,6 +189,45 @@ function forgetRecoverySession() {
   if (!storage) return;
   try {
     storage.removeItem(RECOVERY_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Remembers that a password reset FINISHED in this tab, so a refresh afterwards
+ * still shows the success page instead of asking for another link. Holds no
+ * token, no code and no password - only a timestamp.
+ */
+function rememberResetCompleted() {
+  if (!storage) return;
+  try {
+    storage.setItem(RESET_DONE_KEY, String(Date.now()));
+  } catch {
+    /* private mode: the rendered page is enough */
+  }
+}
+
+function resetCompletedRecently() {
+  if (!storage) return false;
+  try {
+    const at = Number(storage.getItem(RESET_DONE_KEY) || 0);
+    if (!at) return false;
+    // Only used to survive an accidental refresh, so a short window is plenty.
+    if (Date.now() - at > 15 * 60_000) {
+      storage.removeItem(RESET_DONE_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function forgetResetCompleted() {
+  if (!storage) return;
+  try {
+    storage.removeItem(RESET_DONE_KEY);
   } catch {
     /* ignore */
   }
@@ -297,6 +349,7 @@ function submitActionIdFor(view) {
 }
 
 function buildActions(view) {
+  submitButtonNode = null;
   if (!view.actions?.length) return null;
   const submitId = submitActionIdFor(view);
   return el(
@@ -305,7 +358,7 @@ function buildActions(view) {
     view.actions.map((entry) => {
       const isSubmit = entry.id === submitId && !entry.disabled;
       const style = entry.style === 'secondary' ? 'ghost' : view.tone === 'success' ? 'success' : 'primary';
-      return el('button', {
+      const button = el('button', {
         type: isSubmit ? 'submit' : 'button',
         class: `btn btn--${style}`,
         text: entry.label,
@@ -314,6 +367,8 @@ function buildActions(view) {
         'data-action': entry.id,
         onclick: isSubmit ? null : () => void runAction(entry.id, view),
       });
+      if (isSubmit) submitButtonNode = button;
+      return button;
     }),
   );
 }
@@ -515,12 +570,16 @@ async function submitForm(view) {
   if (kind === 'recover') {
     busy('SENDING YOUR RESET EMAIL', `Contacting Supabase for ${email}…`);
     try {
+      // The client attaches the ?flow=recovery marker itself, so a FAILED reset
+      // link is recognisable on this site: GoTrue drops `type` from its error
+      // redirect, so without the marker an expired reset link looks exactly like
+      // an expired verification link.
       await client.requestPasswordReset(email, origin);
       render(
         pendingView({
           kind,
           email,
-          notice: `If ${email} has a TABLE MASTER 25 account, a password reset email is on its way. Open the newest email and tap RESET MY PASSWORD.`,
+          notice: `If ${email} has a TABLE MASTER 25 account, a password reset email is on its way. Open the NEWEST email and tap RESET MY PASSWORD - older links stop working as soon as a new one is sent. Nothing arrives within a minute of a previous request, because only one reset email per address per minute is allowed.`,
         }),
       );
     } catch (error) {
@@ -536,7 +595,9 @@ async function submitForm(view) {
       pendingView({
         kind,
         email,
-        notice: `A new verification email is on its way to ${email}. Earlier links stop working, so open the newest one.`,
+        // Honest on purpose: for an address that is ALREADY verified the server
+        // answers 200 {} and sends nothing, so this must not promise an email.
+        notice: `If ${email} still needs to be verified, a new verification email is on its way - open the newest one, because earlier links stop working. Already-verified addresses get no email at all; use Sign In instead, or reset your password if you cannot remember it.`,
       }),
     );
   } catch (error) {
@@ -550,14 +611,19 @@ function renderRequestFailure(kind, email, error) {
     failure.code === 'over_email_send_rate_limit' ||
     failure.code === 'over_request_rate_limit' ||
     failure.status === 429;
+  const serverDetail = failure.detail && failure.detail !== failure.body ? failure.detail : '';
   render(
     pendingView({
       kind,
       email,
+      // A rate-limit refusal carries the exact wait time, which is the one thing
+      // the player needs, so it is shown instead of being dropped.
       error: rateLimited
-        ? failure.body
-        : failure.detail && failure.detail !== failure.body
-          ? `${failure.title}: ${failure.body} (${failure.detail})`
+        ? serverDetail
+          ? `${failure.body} ${serverDetail}`
+          : failure.body
+        : serverDetail
+          ? `${failure.title}: ${failure.body} (${serverDetail})`
           : `${failure.title}: ${failure.body}`,
     }),
   );
@@ -603,6 +669,8 @@ async function submitReset(view) {
     render({ ...view, notice: 'Preview mode: your password is not changed and no request is sent.' });
     return;
   }
+  // Second and later taps while a request is in flight are ignored outright.
+  if (resetSubmitInFlight) return;
   const passwordNode = fieldNodes.get('password');
   const confirmNode = fieldNodes.get('confirmPassword');
   const password = passwordNode?.value || '';
@@ -624,10 +692,17 @@ async function submitReset(view) {
     return;
   }
 
+  resetSubmitInFlight = true;
+  if (submitButtonNode) {
+    submitButtonNode.disabled = true;
+    submitButtonNode.textContent = 'SAVING YOUR NEW PASSWORD…';
+  }
   busy('CHANGING YOUR PASSWORD', 'Saving your new password with Supabase…');
   try {
+    // The recovery session is only discarded AFTER the server confirmed the change.
     await client.updatePassword(session.accessToken, password);
     forgetRecoverySession();
+    rememberResetCompleted();
     render(planAfterPasswordUpdate({}));
   } catch (error) {
     const failure = describeError(error);
@@ -636,7 +711,10 @@ async function submitReset(view) {
       render(expiredResetView());
       return;
     }
+    // Keep the session: the link is still valid, only the password was refused.
     render(planAfterPasswordUpdate({ failure: { ...failure, session } }));
+  } finally {
+    resetSubmitInFlight = false;
   }
 }
 
@@ -695,7 +773,11 @@ async function validateSessionAndSucceed(view) {
 
 function start(view) {
   render(view);
-  if (view.recoverySession?.accessToken) rememberRecoverySession(view.recoverySession.accessToken);
+  if (view.recoverySession?.accessToken) {
+    // A new reset link supersedes any earlier "reset finished" marker.
+    forgetResetCompleted();
+    rememberRecoverySession(view.recoverySession.accessToken, view.recoverySession.expiresIn);
+  }
   if (view.page === Page.WORKING && !demoMode) {
     if (view.verify) void completeTokenVerification(view);
     else if (view.validateSession) void validateSessionAndSucceed(view);
@@ -740,11 +822,25 @@ function boot() {
     callback.tokenHash || callback.token || callback.code || callback.tokens?.accessToken || '';
   const alreadyConsumed = Boolean(tokenLike) && !guard.consume(tokenLike);
 
-  // A stored recovery session lets the player finish after an accidental refresh.
+  const isRecoveryLink = (callback.flow || '') === RECOVERY_FLOW_VALUE;
+
+  // A stored recovery session lets the player finish after an accidental refresh,
+  // without consuming or invalidating the link again.
   if (callback.kind === CallbackKind.NONE) {
     const stored = readRecoverySession();
     if (stored) {
       start(planAfterTokenVerification({ type: AuthActionType.RECOVERY, tokens: stored, user: null }));
+      return;
+    }
+    // A refresh straight after a successful reset must not look like a failure.
+    if (resetCompletedRecently()) {
+      start(planAfterPasswordUpdate({}));
+      return;
+    }
+    // A recovery link opened where its session does not exist (another browser,
+    // another device, or the tab was closed): say so, and offer a new link.
+    if (isRecoveryLink) {
+      start(planRecoverySessionLost());
       return;
     }
   }
@@ -761,6 +857,8 @@ export const __testing = {
   guard,
   pendingView,
   readRecoverySession,
+  resetCompletedRecently,
+  isResetSubmitInFlight: () => resetSubmitInFlight,
   DEMO_PAGES,
   demoMode,
 };

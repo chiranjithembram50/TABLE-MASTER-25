@@ -17,7 +17,7 @@
  * r.Header.Get("redirect_to") and r.ParseForm(), not from the JSON body.
  */
 
-import { authEndpoint, classifyTokenValue, mapAuthError, normalizeProjectUrl, validateConfig } from './auth-core.js';
+import { authEndpoint, classifyTokenValue, mapAuthError, normalizeProjectUrl, validateConfig, withRecoveryMarker } from './auth-core.js';
 
 /** Thrown for any failed Supabase call, already mapped to branded copy. */
 export class SupabaseAuthError extends Error {
@@ -169,9 +169,19 @@ export function createSupabaseAuthClient({ url, anonKey, fetchImpl, timeoutMs = 
      * Starts a password recovery. The email link lands back on this site.
      * GoTrue answers 200 {} even for unknown emails, so the caller must not
      * claim the account exists.
+     *
+     * `redirect_to` always carries the ?flow=recovery marker, applied here rather
+     * than by the caller so it can never be forgotten: GoTrue drops `type` from
+     * its error redirect, and without the marker a failed reset link is
+     * indistinguishable from a failed verification link. Applying it twice is a
+     * no-op, so a caller may pass an already-marked URL.
      */
     requestPasswordReset(email, redirectTo) {
-      return request('/recover', { method: 'POST', body: { email: String(email || '').trim() }, redirectTo });
+      return request('/recover', {
+        method: 'POST',
+        body: { email: String(email || '').trim() },
+        redirectTo: withRecoveryMarker(redirectTo),
+      });
     },
   };
 }

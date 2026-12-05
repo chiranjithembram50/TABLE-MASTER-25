@@ -79,6 +79,52 @@ const SENSITIVE_PARAMS = Object.freeze([
 const DEFAULT_MIN_PASSWORD_LENGTH = 6;
 
 /* ------------------------------------------------------------------ *
+ * The recovery flow marker
+ *
+ * GoTrue's GET /auth/v1/verify answers an email link with a 303 redirect.
+ * On SUCCESS it puts the session in the fragment together with `type`, so a
+ * reset link is self-identifying:  #type=recovery&access_token=...
+ * On FAILURE `prepErrorRedirectURL()` writes ONLY error_code, error_description
+ * and sb — `type` is dropped. A failed reset link therefore looks exactly like
+ * a failed verification link, which is why this site used to answer an expired
+ * RESET link with "request a new VERIFICATION email" (and /auth/v1/resend with
+ * type=signup silently sends nothing for an already-confirmed address).
+ *
+ * The marker below is appended to `redirect_to` for recovery requests only.
+ * It is safe because:
+ *   • utilities.IsRedirectURLValid() accepts any path/query whose scheme, host
+ *     and port match the project Site URL, so it is still allow-listed;
+ *   • prepErrorRedirectURL() only rewrites RawQuery for the PKCE flow, so the
+ *     marker survives the error redirect on the implicit flow this project uses;
+ *   • it carries no token, no code and no personal data, so it is deliberately
+ *     NOT in SENSITIVE_PARAMS and survives scrubSensitiveUrl() — a refresh keeps
+ *     the context.
+ * ------------------------------------------------------------------ */
+
+/** Query parameter that marks a `redirect_to` as belonging to a password reset. */
+export const RECOVERY_FLOW_PARAM = 'flow';
+/** Value of that parameter. Matches GoTrue's `type=recovery`. */
+export const RECOVERY_FLOW_VALUE = 'recovery';
+
+/**
+ * Returns the website origin with the recovery marker attached, e.g.
+ * `https://site.example/?flow=recovery`. Used as the `redirect_to` of a
+ * password-recovery request so a failed reset link can be recognised.
+ */
+export function withRecoveryMarker(originUrl) {
+  const base = String(originUrl || '').trim();
+  if (!base) return '';
+  const [beforeFragment] = splitOnce(base, '#');
+  const [beforeQuery] = splitOnce(beforeFragment, '?');
+  const clean = beforeQuery.replace(/\/+$/, '');
+  if (!clean) return '';
+  // A bare origin gets the root path; an existing path is kept exactly as it is,
+  // so the redirect lands on the page the player was already on.
+  const hasPath = (splitOnce(clean, '://')[1] || '').includes('/');
+  return `${clean}${hasPath ? '' : '/'}?${RECOVERY_FLOW_PARAM}=${RECOVERY_FLOW_VALUE}`;
+}
+
+/* ------------------------------------------------------------------ *
  * Small URL helpers (string based, so they work in Node and browsers
  * without a base URL, and never throw on malformed input)
  * ------------------------------------------------------------------ */
@@ -166,6 +212,7 @@ export function parseAuthRedirect(rawUrl) {
   const empty = {
     kind: CallbackKind.NONE,
     type: '',
+    flow: '',
     tokens: null,
     code: '',
     tokenHash: '',
@@ -187,6 +234,9 @@ export function parseAuthRedirect(rawUrl) {
   const params = { ...queryParams, ...fragmentParams };
 
   const type = (params.type || '').toLowerCase();
+  // Our own marker (see RECOVERY_FLOW_PARAM): the only way to recognise a failed
+  // reset link, because GoTrue drops `type` from its error redirect.
+  const flow = (params[RECOVERY_FLOW_PARAM] || '').toLowerCase();
   const errorCode = params.error_code || params.errorcode || '';
   const errorDescription = params.error_description || params.errordescription || '';
   const accessToken = params.access_token || '';
@@ -235,6 +285,7 @@ export function parseAuthRedirect(rawUrl) {
   return {
     kind,
     type,
+    flow,
     tokens,
     code,
     tokenHash,

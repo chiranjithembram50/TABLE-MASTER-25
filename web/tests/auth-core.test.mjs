@@ -28,6 +28,9 @@ import {
   tokenFingerprint,
   validateConfig,
   validateNewPassword,
+  withRecoveryMarker,
+  RECOVERY_FLOW_PARAM,
+  RECOVERY_FLOW_VALUE,
 } from '../assets/js/auth-core.js';
 
 const SITE = 'https://tablemaster25.example.com';
@@ -393,5 +396,72 @@ describe('parseParams / encodeQueryValue helpers', () => {
 
   test('encodes a redirect URL safely', () => {
     assert.equal(encodeQueryValue('tablemaster25://auth-callback'), 'tablemaster25%3A%2F%2Fauth-callback');
+  });
+});
+
+describe('the ?flow=recovery marker — GoTrue drops `type` from its error redirect', () => {
+  test('attaches the marker to an origin without changing the origin', () => {
+    assert.equal(RECOVERY_FLOW_PARAM, 'flow');
+    assert.equal(RECOVERY_FLOW_VALUE, 'recovery');
+    assert.equal(
+      withRecoveryMarker('https://table-master-25-auth.pages.dev'),
+      'https://table-master-25-auth.pages.dev/?flow=recovery',
+    );
+    assert.equal(withRecoveryMarker('https://site.example/'), 'https://site.example/?flow=recovery');
+  });
+
+  test('drops any existing query and fragment, so no token can ride along', () => {
+    assert.equal(
+      withRecoveryMarker('https://site.example/?access_token=secret#refresh_token=also-secret'),
+      'https://site.example/?flow=recovery',
+    );
+  });
+
+  test('applying it twice is a no-op', () => {
+    const once = withRecoveryMarker('https://site.example');
+    assert.equal(withRecoveryMarker(once), once);
+  });
+
+  test('an empty origin produces no marker at all', () => {
+    assert.equal(withRecoveryMarker(''), '');
+    assert.equal(withRecoveryMarker('   '), '');
+  });
+
+  test('the marker is read back from a real GoTrue error redirect', () => {
+    const parsed = parseAuthRedirect(
+      'https://site.example/?flow=recovery#error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired&sb=',
+    );
+    assert.equal(parsed.kind, CallbackKind.ERROR);
+    assert.equal(parsed.flow, RECOVERY_FLOW_VALUE);
+    assert.equal(parsed.errorCode, 'otp_expired');
+    assert.equal(parsed.errorDescription, 'Email link is invalid or has expired');
+    assert.equal(parsed.type, '', 'prepErrorRedirectURL() writes no `type`, which is why the marker exists');
+  });
+
+  test('a successful implicit-flow recovery redirect keeps both type and the marker', () => {
+    const parsed = parseAuthRedirect(
+      'https://site.example/?flow=recovery#access_token=rec.token.here&refresh_token=rf_1&expires_in=3600&token_type=bearer&type=recovery&sb=',
+    );
+    assert.equal(parsed.kind, CallbackKind.RECOVERY_SESSION);
+    assert.equal(parsed.flow, RECOVERY_FLOW_VALUE);
+    assert.equal(parsed.tokens.accessToken, 'rec.token.here');
+    assert.equal(parsed.tokens.expiresIn, 3600);
+  });
+
+  test('scrubbing removes the tokens but keeps the marker, so a refresh still knows the flow', () => {
+    const url = 'https://site.example/?flow=recovery#access_token=rec.token.here&type=recovery&sb=';
+    assert.equal(hasSensitiveParams(url), true);
+    assert.equal(scrubSensitiveUrl(url), 'https://site.example/?flow=recovery');
+    assert.equal(parseAuthRedirect(scrubSensitiveUrl(url)).flow, RECOVERY_FLOW_VALUE);
+  });
+
+  test('the marker alone is not sensitive and never triggers a scrub', () => {
+    assert.equal(hasSensitiveParams('https://site.example/?flow=recovery'), false);
+    assert.equal(scrubSensitiveUrl('https://site.example/?flow=recovery'), 'https://site.example/?flow=recovery');
+  });
+
+  test('a verification link is never marked as recovery', () => {
+    assert.equal(parseAuthRedirect(`${SITE}/?error_code=otp_expired&type=signup`).flow, '');
+    assert.equal(parseAuthRedirect(`${SITE}/`).flow, '');
   });
 });

@@ -105,9 +105,9 @@ describe('password-changed page renders', () => {
   const page = loadPage(`${SITE}/?demo=reset-done`);
 
   test('confirms the change and leads back to the app', () => {
-    assert.match(page.dump.text, /PASSWORD CHANGED SUCCESSFULLY/);
+    assert.match(page.dump.text, /PASSWORD RESET SUCCESSFUL/);
     assert.match(page.dump.text, /You can now sign in with your new password\./);
-    assert.ok(buttonLabels(page).includes('BACK TO TABLE MASTER 25'));
+    assert.ok(buttonLabels(page).includes('RETURN TO TABLE MASTER 25'));
   });
 });
 
@@ -227,7 +227,7 @@ describe('preview mode is labelled and inert', () => {
 
   test('every preview page is reachable from the banner navigation', () => {
     const hrefs = page.dump.links.map((entry) => entry.href);
-    for (const name of ['pending', 'success', 'error', 'reset', 'reset-done', 'app', 'unconfigured']) {
+    for (const name of ['pending', 'success', 'error', 'reset', 'reset-done', 'reset-error', 'app', 'unconfigured']) {
       assert.ok(hrefs.includes(`?demo=${name}`), `missing preview link ${name}`);
     }
   });

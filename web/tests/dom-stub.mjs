@@ -119,7 +119,7 @@ function collect(node, out) {
 export function installDom(href = 'https://tablemaster25.example.com/', options = {}) {
   registry.clear();
   const replaceStateCalls = [];
-  const storage = new Map();
+  const storage = new Map(options.initialStorage || []);
   const reloads = [];
   const fetchCalls = [];
 

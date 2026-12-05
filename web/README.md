@@ -59,13 +59,50 @@ https://<your-site>/#access_token=…&refresh_token=…&type=recovery&sb=
   EMAIL VERIFIED SUCCESSFULLY** is shown.
 * `type=recovery` → page **(C) RESET YOUR PASSWORD** is shown; submitting calls
   `PUT /auth/v1/user` with the new password, then shows the success page and a
-  **BACK TO TABLE MASTER 25** button.
+  **RETURN TO TABLE MASTER 25** button.
 
 **B. Errors.** GoTrue redirects with `error_code` + `error_description` (fragment
 for the implicit flow, query for PKCE). Page **(B)** shows a branded explanation
 ("This link has expired", "This link has already been used", …) plus the correct
-next action: **REQUEST A NEW VERIFICATION EMAIL** (`POST /auth/v1/resend`
-`{type:"signup",email}`) or **REQUEST A NEW RESET EMAIL** (`POST /auth/v1/recover`).
+next action — and *which* action is correct depends on the flow the link came from.
+
+GoTrue's `prepErrorRedirectURL()` writes only `error_code`, `error_description` and
+`sb`; it **drops `type`**. A failed *reset* link is therefore byte-for-byte
+indistinguishable from a failed *verification* link. This site solves that by
+marking the request it makes:
+
+```
+redirect_to: https://<your-site>/?flow=recovery      ← header on POST /auth/v1/recover
+https://<your-site>/?flow=recovery#error_code=otp_expired&error_description=…&sb=
+```
+
+`web/assets/js/auth-core.js → withRecoveryMarker()` (web) and
+`AuthWebsite.recoveryRedirectTo()` (Android) attach it inside the client, so no
+caller can forget it. It is safe: `IsRedirectURLValid()` compares only scheme,
+host and port against Site URL, so any path/query on an allowlisted origin is
+accepted, and the marker survives because `prepErrorRedirectURL()` rewrites the
+query string only for the PKCE flow (this project uses the implicit flow — no
+`code_challenge` is ever sent). It carries no token, no code and no personal data,
+so it is deliberately excluded from the scrub list and survives a refresh.
+
+`linkFlowContext()` then picks the page:
+
+| Context | Detected from | Page **(B)** offers |
+| --- | --- | --- |
+| `recovery` | `?flow=recovery`, `type=recovery`, or `session_expired` / `session_not_found` | **REQUEST A NEW RESET EMAIL** only (`POST /auth/v1/recover`) |
+| `signup` | `type=signup` | **REQUEST A NEW VERIFICATION EMAIL** only (`POST /auth/v1/resend`) |
+| `unknown` | neither | both, reset first and resend as a secondary action, with an explanation |
+
+This is the fix for "the new reset email never arrives": the old page offered
+**REQUEST A NEW VERIFICATION EMAIL** for an expired *reset* link, and
+`POST /auth/v1/resend {type:"signup"}` answers `200 {}` and sends **nothing at
+all** for an address that is already confirmed. The player then waited for an
+email that could never come.
+
+A recovery link opened in a tab that no longer holds its session (another browser,
+another device, or a closed tab) shows `planRecoverySessionLost()` instead of a
+dead end. Nothing is written to the URL, so there is nothing to reuse, and
+Supabase is not asked to do anything.
 
 **C. A link that points straight at this site with a token hash.** If
 `?token=<hash>&type=signup` (or `token_hash=`) ever reaches the site — for example
@@ -204,7 +241,46 @@ testing only. For production:
    spam.
 
 The SMTP password stays **inside the Supabase dashboard**. It is never added to
-this repository, this website, GitHub Actions secrets, or the APK.
+this repository, this website, GitHub Actions secrets, or the APK. Neither the
+host, the port nor the sending address is committed here — they are configuration,
+not code.
+
+### 4.5 Email rate limits — read this before concluding "the email never arrived"
+
+Three independent limits apply to a password reset request, and the second one is
+the reason a re-request can look like it silently failed:
+
+| Limit | This project's value | Effect |
+| --- | --- | --- |
+| `rate_limit_email_sent` | 30 per hour, per IP | `429 over_request_rate_limit` |
+| `smtp_max_frequency` | **60 seconds, per user** | `429 over_email_send_rate_limit`. GoTrue calls `validateSentWithinFrequencyLimit(user.RecoverySentAt, …)` **before** sending and persists `recovery_sent_at` afterwards, so a second request for the same address inside one minute is refused and **no email is sent**. |
+| `mailer_otp_exp` | 3600 s (1 hour) | after that the link is genuinely expired — `error_code=otp_expired` |
+
+What the website and the app do about it:
+
+* A 429 is surfaced with the server's own explanation (`failure.detail` carries the
+  exact wait time) instead of being flattened into a generic error.
+* The confirmation notice tells the player the truth: open the **newest** email,
+  older links stop working, and nothing arrives within a minute of a previous
+  request.
+* The client-side limiter (`resendCooldownMs: 60000`, `resendHourlyLimit: 5` in
+  `config.js`) matches the server's 60 s window, so the usual case is caught
+  before a request is even made.
+* **No email is ever sent automatically.** Every send follows an explicit tap, and
+  a failed link offers one request button — never a loop.
+
+Two behaviours that look like bugs but are Supabase working as designed:
+
+* `POST /auth/v1/recover` for an address with **no account** answers `200 {}` and
+  sends nothing (anti-enumeration). The app therefore says "*if* this address has
+  an account, an email is on its way" and never claims the account exists.
+* `POST /auth/v1/resend {type:"signup"}` for an address that is **already
+  confirmed** also answers `200 {}` and sends nothing. This is why a failed reset
+  link must never offer "request a new verification email" — see §2 **B**.
+
+To check what actually happened for a given address, Supabase → **Authentication →
+Logs** shows the send attempt and its refusal reason; `auth.users.recovery_sent_at`
+shows when the last recovery email went out. Neither requires any change here.
 
 ---
 
@@ -386,7 +462,7 @@ which is why §4.1 matters most.
 
 ```bash
 cd web
-npm test      # 258 unit tests: redirect parsing, error mapping, rate limiting,
+npm test      # 287 unit tests: redirect parsing, error mapping, rate limiting,
               # one-time-use guard, endpoint/body/header contracts, page planning,
               # email-template variables/branding/mobile layout/GoTrue redirect chain,
               # and app-vs-email copy consistency
@@ -402,7 +478,7 @@ The preview server also renders the three email templates at `/email-preview`
 the call-to-action button so nothing can be clicked. It is the quickest way to
 review the branding before pasting them into the Supabase dashboard.
 
-Preview mode (`?demo=pending|success|error|reset|reset-done|app|unconfigured`)
+Preview mode (`?demo=pending|success|error|reset|reset-done|reset-error|app|unconfigured`)
 renders each page with sample data, is clearly banner-labelled, and makes **no**
 Supabase requests. It is for design review only — it is not a functional test.
 

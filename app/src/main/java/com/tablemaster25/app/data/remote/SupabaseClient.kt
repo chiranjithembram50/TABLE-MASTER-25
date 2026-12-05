@@ -350,7 +350,9 @@ class SupabaseClient(
             val builder = Request.Builder()
                 .url(SupabaseEndpoints.recover(activeUrl))
                 .addHeader("apikey", activeAnonKey)
-            val normalizedRedirect = AuthWebsite.normalize(redirectTo)
+            // recoveryRedirectTo() normalizes AND re-attaches the ?flow=recovery
+            // marker, so a failed reset link is recognised as a reset link.
+            val normalizedRedirect = AuthWebsite.recoveryRedirectTo(redirectTo)
             if (normalizedRedirect.isNotBlank()) builder.addHeader("redirect_to", normalizedRedirect)
             httpClient.newCall(builder.post(body).build()).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
