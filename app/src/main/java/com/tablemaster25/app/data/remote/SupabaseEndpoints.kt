@@ -48,11 +48,14 @@ object SupabaseEndpoints {
     fun realtime(base: String): String =
         "${normalizeProjectUrl(base).replace("https://", "wss://").replace("http://", "ws://")}/realtime/v1/websocket"
 
-    /** Path only (never host, key, tokens) — safe to show in the UI diagnostics list. */
+    /**
+     * Path ONLY, always starting with "/" (never scheme/host, never the query string — which can
+     * carry `apikey=` — and never fragments). Safe to show in the UI diagnostics list.
+     */
     fun pathOf(url: String): String {
         val noScheme = url.substringAfter("://", url)
-        val path = noScheme.substringAfter('/', "")
-        val trimmed = path.ifBlank { "/" }
+        val path = noScheme.substringAfter('/', "").substringBefore('?').substringBefore('#')
+        val trimmed = "/" + path.trimStart('/')
         return if (trimmed.length > 80) trimmed.take(77) + "…" else trimmed
     }
 }

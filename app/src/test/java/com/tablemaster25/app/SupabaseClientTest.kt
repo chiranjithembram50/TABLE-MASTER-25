@@ -125,6 +125,14 @@ class SupabaseClientTest {
     }
 
     @Test
+    fun pathOfReturnsLeadingSlashPathWithoutQueryOrHost() {
+        assertEquals("/auth/v1/token", SupabaseEndpoints.pathOf("https://ref.supabase.co/auth/v1/token?grant_type=password"))
+        assertEquals("/realtime/v1/websocket", SupabaseEndpoints.pathOf("wss://ref.supabase.co/realtime/v1/websocket?apikey=eyJhbGciOi.secret.sig&vsn=1.0.0"))
+        assertEquals("/", SupabaseEndpoints.pathOf("https://ref.supabase.co"))
+        assertEquals("/rest/v1/rpc/fn", SupabaseEndpoints.pathOf("http://127.0.0.1:54321/rest/v1/rpc/fn#frag"))
+    }
+
+    @Test
     fun diagnosticsNeverContainTokensKeysOrPasswords() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"message":"Invalid login credentials"}"""))
         client.signIn("player@test.com", "secret123")
