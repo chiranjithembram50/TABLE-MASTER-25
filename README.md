@@ -52,6 +52,20 @@ See [supabase/SETUP.md](supabase/SETUP.md) and run the SQL migrations in order:
 8. `supabase/migrations/008_server_authoritative_match_start.sql` (server-authoritative match start: `game_mode`, `balloon_speed`, `starts_at`, `player_state`, `result_reason`, `start_match` / `get_room_state` / `set_room_game_mode` / `heartbeat_room` / `mark_room_disconnected`, one-ACTIVE-match-per-room index, `SELECT` on rooms + matches for signed-in players, rewritten leave/finalize with grace-period offline and win-by-forfeit)
 9. `supabase/migrations/009_realtime_replica_identity.sql` (`REPLICA IDENTITY FULL` on the three multiplayer tables, so Realtime can filter `DELETE` events by `room_id` and a player leaving is actually delivered)
 
+### Real-time multiplayer synchronisation
+
+Both phones in a room now start the **same** match together: the host presses **START MATCH**, the
+server writes one shared `starts_at`, and every client renders that timestamp instead of a local
+timer. Rooms carry exactly two game modes (**ONLY TABLE**, **BALLOON POP-UP**) and a five-level
+**BALLOON POP-UP SPEED** slider, both locked once the match starts. Players who leave or lose their
+connection are tracked with a 45-second grace period, and the player who remains can finish and win
+by forfeit exactly once.
+
+Full root-cause analysis, test evidence and the device pass that still has to be run on two real
+phones: [supabase/MULTIPLAYER_SYNC_REPORT.md](supabase/MULTIPLAYER_SYNC_REPORT.md).
+Database assertions: `supabase/tests/match_start_sync.sql` (23 tests, safe to re-run — it cleans up
+after itself and restores player progress).
+
 Then verify the private-room flow with `supabase/tests/private_room_flow.sql` in the SQL Editor — every row should report `PASS`. See [supabase/SETUP.md](supabase/SETUP.md) §2c and §4.
 
 ### GitHub Secrets
