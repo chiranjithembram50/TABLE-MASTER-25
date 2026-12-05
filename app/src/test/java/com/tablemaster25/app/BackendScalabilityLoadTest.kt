@@ -83,7 +83,7 @@ class BackendScalabilityLoadTest {
             usageTracker = tracker
         )
         client.clearSession()
-        client.updateRuntimeConfig(server.url("/").toString().trimEnd('/'), "anon-key-test")
+        client.storeAdminBackendOverride(server.url("/").toString(), "anon-key-test")
         backend = client
     }
 

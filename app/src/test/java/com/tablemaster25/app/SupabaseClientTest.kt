@@ -25,7 +25,7 @@ class SupabaseClientTest {
             usageTracker = BackendUsageTracker(InMemoryKeyValueStore())
         )
         client.clearSession()
-        client.updateRuntimeConfig(server.url("/").toString().trimEnd('/'), "test-anon-key")
+        client.storeAdminBackendOverride(server.url("/").toString(), "test-anon-key")
     }
 
     @After

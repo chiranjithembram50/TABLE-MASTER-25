@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tablemaster25.app.TableMasterApp
 import com.tablemaster25.app.data.local.*
+import com.tablemaster25.app.data.remote.SessionRestoreResult
 import com.tablemaster25.app.data.repository.AnswerRecordResult
 import com.tablemaster25.app.data.repository.GameRepository
 import com.tablemaster25.app.domain.model.GameCatalog
@@ -44,6 +45,12 @@ class AppViewModel(
 
     private val _bannerNotification = MutableStateFlow<String?>(null)
     private val _confettiTrigger = MutableStateFlow(0)
+
+    // ---- Authentication & backend-verified role --------------------------------------------
+    // Role is NEVER read from local storage: it is fetched from the backend RPC
+    // `is_current_user_admin` after every successful (re)store of the session.
+    private val _authState = MutableStateFlow(AuthState())
+    val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
     private val baseDataFlow = combine(
         repo.profileFlow,
@@ -109,7 +116,177 @@ class AppViewModel(
     init {
         viewModelScope.launch {
             repo.ensureInitialized()
+            restoreSession()
         }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Authentication lifecycle
+    // ------------------------------------------------------------------------------------------
+
+    /** Restores a persisted session at startup (refreshing the token when needed) and verifies the role. */
+    fun restoreSession() {
+        viewModelScope.launch {
+            val configured = repo.backend.isConfigured
+            _authState.value = AuthState(status = AuthStatus.CHECKING, backendConfigured = configured)
+            if (!configured) {
+                _authState.value = _authState.value.copy(
+                    status = AuthStatus.SIGNED_OUT,
+                    error = "This build is missing the TABLE MASTER 25 backend configuration. " +
+                        "Please install the official APK built from GitHub Actions."
+                )
+                return@launch
+            }
+            when (repo.backend.restoreSession()) {
+                SessionRestoreResult.NoSession -> {
+                    _authState.value = _authState.value.copy(status = AuthStatus.SIGNED_OUT)
+                }
+                SessionRestoreResult.Invalid -> {
+                    repo.updateAuthState("", false)
+                    _authState.value = _authState.value.copy(
+                        status = AuthStatus.SIGNED_OUT,
+                        isAdmin = false,
+                        roleVerified = false,
+                        error = "Your session has expired. Please sign in again."
+                    )
+                }
+                SessionRestoreResult.Restored, SessionRestoreResult.RestoredOffline -> verifyRole()
+            }
+        }
+    }
+
+    /**
+     * Marks the user signed in and asks the backend whether this account is an admin.
+     * Admin navigation is unlocked only when the backend confirms the role.
+     */
+    fun verifyRole() {
+        viewModelScope.launch {
+            val backend = repo.backend
+            if (!backend.isSignedIn()) {
+                _authState.value = _authState.value.copy(status = AuthStatus.SIGNED_OUT, isAdmin = false, roleVerified = false)
+                return@launch
+            }
+            _authState.value = _authState.value.copy(
+                status = AuthStatus.SIGNED_IN,
+                userId = backend.getUserId(),
+                email = backend.getUserEmail(),
+                isAdmin = false,
+                roleVerified = false,
+                busy = true,
+                error = null
+            )
+            repo.updateAuthState(backend.getUserEmail(), true)
+            val check = backend.isCurrentUserAdmin()
+            val isAdmin = check.getOrDefault(false)
+            _authState.value = _authState.value.copy(
+                isAdmin = isAdmin,
+                roleVerified = check.isSuccess,
+                busy = false,
+                error = if (check.isFailure) "Could not verify your role with the server. Admin features stay hidden until it succeeds." else null
+            )
+            if (isAdmin && backend.hasStoredAdminBackendOverride()) {
+                // The emergency backend override is applied only after the backend confirmed admin.
+                repo.activateAdminBackendOverride()
+            }
+        }
+    }
+
+    /**
+     * Re-verifies the role against the backend without clearing the current flags first
+     * (no AccessDenied flicker). Used whenever the admin panel is opened.
+     */
+    fun refreshRole() {
+        viewModelScope.launch {
+            val backend = repo.backend
+            if (!backend.isSignedIn()) return@launch
+            val check = backend.isCurrentUserAdmin()
+            _authState.value = _authState.value.copy(
+                isAdmin = check.getOrDefault(false),
+                roleVerified = check.isSuccess
+            )
+        }
+    }
+
+    fun signIn(email: String, password: String) {
+        if (_authState.value.busy) return
+        _authState.value = _authState.value.copy(busy = true, error = null, notice = null)
+        viewModelScope.launch {
+            repo.backend.signIn(email, password)
+                .onSuccess { verifyRole() }
+                .onFailure { err ->
+                    _authState.value = _authState.value.copy(
+                        busy = false,
+                        status = AuthStatus.SIGNED_OUT,
+                        error = friendlyAuthError(err)
+                    )
+                }
+        }
+    }
+
+    fun signUp(email: String, password: String) {
+        if (_authState.value.busy) return
+        _authState.value = _authState.value.copy(busy = true, error = null, notice = null)
+        viewModelScope.launch {
+            repo.backend.signUp(email, password)
+                .onSuccess { session ->
+                    if (session.accessToken.isBlank()) {
+                        // Email confirmation is enabled on the Supabase project.
+                        _authState.value = _authState.value.copy(
+                            busy = false,
+                            status = AuthStatus.SIGNED_OUT,
+                            notice = "Account created for ${email.trim()}. Open the confirmation email, then sign in here."
+                        )
+                    } else {
+                        verifyRole()
+                    }
+                }
+                .onFailure { err ->
+                    _authState.value = _authState.value.copy(
+                        busy = false,
+                        status = AuthStatus.SIGNED_OUT,
+                        error = friendlyAuthError(err)
+                    )
+                }
+        }
+    }
+
+    fun recoverPassword(email: String) {
+        viewModelScope.launch {
+            repo.backend.recoverPassword(email)
+                .onSuccess { _authState.value = _authState.value.copy(notice = "Password reset email sent to ${email.trim()}.") }
+                .onFailure { err -> _authState.value = _authState.value.copy(error = friendlyAuthError(err)) }
+        }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            repo.backend.clearSession()
+            repo.updateAuthState("", false)
+            _authState.value = AuthState(status = AuthStatus.SIGNED_OUT, backendConfigured = repo.backend.isConfigured)
+        }
+    }
+
+    fun clearAuthMessages() {
+        _authState.value = _authState.value.copy(error = null, notice = null)
+    }
+
+    private fun friendlyAuthError(err: Throwable): String {
+        val raw = err.message?.trim().orEmpty()
+        if (raw.contains("Unable to resolve host") || raw.contains("Failed to connect") ||
+            raw.contains("timeout") || raw.contains("timed out", ignoreCase = true)
+        ) {
+            return "Cannot reach the TABLE MASTER 25 server. Check your internet connection and retry."
+        }
+        if (raw.contains("Invalid login credentials", ignoreCase = true) || raw.contains("invalid_credentials")) {
+            return "Incorrect email or password."
+        }
+        if (raw.contains("already registered", ignoreCase = true) || raw.contains("already been registered", ignoreCase = true)) {
+            return "An account with this email already exists. Try signing in instead."
+        }
+        if (raw.contains("not configured", ignoreCase = true)) {
+            return "This build is missing the backend configuration. Please install the official APK."
+        }
+        return raw.ifBlank { "Authentication failed. Please retry." }
     }
 
     fun clearBanner() {

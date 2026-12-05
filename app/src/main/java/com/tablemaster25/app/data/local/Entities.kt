@@ -152,6 +152,8 @@ data class UserSettingsEntity(
     val appLockAccessMinutes: Int = 15,
     val appLockDifficulty: String = "MEDIUM",
     val appLockVoiceEnabled: Boolean = false,
+    // DEPRECATED & inert: the Supabase endpoint is build-time configuration (BuildConfig) and is
+    // never read from player settings. Columns are kept only to avoid a destructive Room migration.
     val customSupabaseUrl: String = "",
     val customSupabaseAnonKey: String = "",
     val egressWarningMb: Int = 4096,

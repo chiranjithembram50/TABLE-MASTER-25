@@ -39,7 +39,8 @@ class GameRepository(
         AppDatabase.seedDefaultsIfNeeded(db)
         val settings = db.userSettingsDao().getSettings()
         if (settings != null) {
-            backend.updateRuntimeConfig(settings.customSupabaseUrl, settings.customSupabaseAnonKey)
+            // NOTE: the Supabase endpoint is build-time configuration (BuildConfig) and is never
+            // taken from player-editable settings. Only device usage thresholds are restored here.
             (backend as? SupabaseClient)?.usageTracker?.configureThresholds(
                 settings.egressWarningMb,
                 settings.apiBudgetWarningCount
@@ -55,6 +56,11 @@ class GameRepository(
                 )
             )
         }
+    }
+
+    /** Activates a previously stored admin emergency override. Callers must have verified the admin role against the backend first. */
+    fun activateAdminBackendOverride() {
+        backend.activateAdminBackendOverride()
     }
 
     suspend fun recordQuestionResult(
@@ -312,7 +318,6 @@ class GameRepository(
         val current = db.userSettingsDao().getSettings() ?: UserSettingsEntity()
         val updated = transform(current)
         db.userSettingsDao().upsert(updated)
-        backend.updateRuntimeConfig(updated.customSupabaseUrl, updated.customSupabaseAnonKey)
         (backend as? SupabaseClient)?.usageTracker?.configureThresholds(
             updated.egressWarningMb,
             updated.apiBudgetWarningCount
@@ -357,8 +362,11 @@ class GameRepository(
     }
 
     suspend fun syncProgressWithSupabase(): Result<String> {
-        if (!backend.isConfigured || !backend.isSignedIn()) {
-            return Result.failure(IllegalStateException("Connect & sign in to Supabase in Profile & Settings to sync."))
+        if (!backend.isConfigured) {
+            return Result.failure(IllegalStateException("This build has no Supabase backend configuration. Please install the official TABLE MASTER 25 APK."))
+        }
+        if (!backend.isSignedIn()) {
+            return Result.failure(IllegalStateException("Sign in to your TABLE MASTER 25 account to sync progress."))
         }
         val profile = db.userProfileDao().getProfile() ?: return Result.failure(IllegalStateException("No local profile"))
         val unsynced = db.questionHistoryDao().getUnsynced()

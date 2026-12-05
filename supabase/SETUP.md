@@ -18,6 +18,7 @@ In your Supabase Dashboard → **SQL Editor**, run the files in order:
 3. `supabase/migrations/003_seed_data.sql`
 4. `supabase/migrations/004_scalability_optimization.sql`
 5. `supabase/migrations/005_admin_monitoring.sql`
+6. `supabase/migrations/006_admin_user_game_management.sql` (admin user & game management RPCs; locks `users.email` / `users.role` away from clients)
 
 To promote your own account to Admin for the in-app **Admin Backend Monitor**:
 ```sql
@@ -36,4 +37,19 @@ In GitHub Repository → **Settings → Secrets and variables → Actions**, add
 - `SUPABASE_URL` = `https://<project-ref>.supabase.co`
 - `SUPABASE_ANON_KEY` = `<your-anon-public-key>`
 
-Or, inside the installed app, open **Profile & Settings → Backend Configuration** to enter your Supabase URL and Anon Key directly for testing without rebuilding the APK!
+That is all — the APK reads both values from `BuildConfig` (injected by Gradle from the secrets) and connects automatically on launch. **Players are never asked for a URL or key.** The `Android Debug & CI Build` workflow fails if either secret is missing, and Gradle refuses to embed a `service_role` / secret key.
+
+## 4. Admin accounts & role-based access
+- New sign-ups get `role = 'player'` automatically (trigger `handle_new_user`). Promote admins only through the SQL Editor (or service_role):
+  ```sql
+  UPDATE public.users SET role = 'admin' WHERE email = 'your-admin-email@example.com';
+  ```
+- The app verifies the role on every launch with the `is_current_user_admin()` RPC and shows the Admin Panel (Database Monitoring, User Management, Game Management, Admin Reports, Admin Settings) only to verified admins. Admin RPCs re-check the role server-side; players cannot change roles via REST (`UPDATE (role)` revoked).
+- Verify after running migration 006:
+  ```sql
+  SELECT public.is_current_user_admin();                 -- true while logged in as admin
+  SELECT public.admin_list_users(10, 0, '');             -- Forbidden for players
+  SELECT column_name FROM information_schema.column_privileges
+   WHERE table_name = 'users' AND grantee = 'authenticated' AND privilege_type = 'SELECT';
+  -- expected: id, player_code, created_at (email and role are NOT readable by clients)
+  ```

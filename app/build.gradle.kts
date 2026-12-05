@@ -98,6 +98,60 @@ android {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Supabase build-time configuration guard
+//
+// SUPABASE_URL / SUPABASE_ANON_KEY come from GitHub Actions secrets (see
+// .github/workflows/android-build.yml) or from local.properties for local builds.
+//  * Release artifacts are BLOCKED when the configuration is missing or invalid.
+//  * A secret / service_role key is refused in every case: only the public anon /
+//    publishable key may be embedded in the APK.
+//  * Debug builds only warn, so unit tests and local development keep working.
+// ---------------------------------------------------------------------------------------------
+val supabaseUrlForCheck = configValue("SUPABASE_URL").trim()
+val supabaseAnonKeyForCheck = configValue("SUPABASE_ANON_KEY").trim()
+
+fun jwtPayload(jwt: String): String? = runCatching {
+    val segment = jwt.split(".").getOrNull(1) ?: return@runCatching null
+    String(java.util.Base64.getUrlDecoder().decode(segment), Charsets.UTF_8)
+}.getOrNull()
+
+val supabaseConfigProblems = buildList {
+    if (supabaseUrlForCheck.isBlank()) {
+        add("SUPABASE_URL is not set — add the GitHub Actions secret (or local.properties entry) and rebuild.")
+    } else if (!supabaseUrlForCheck.startsWith("http")) {
+        add("SUPABASE_URL must start with https:// (got '${supabaseUrlForCheck.take(32)}…').")
+    }
+    if (supabaseAnonKeyForCheck.isBlank()) {
+        add("SUPABASE_ANON_KEY is not set — add the GitHub Actions secret (or local.properties entry) and rebuild.")
+    }
+}
+
+// A privileged key is a hard failure for EVERY variant — it must never reach an APK.
+val privilegedKeyProblem = run {
+    val jwtRole = jwtPayload(supabaseAnonKeyForCheck)
+        ?.let { Regex("\"role\"\\s*:\\s*\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
+    when {
+        supabaseAnonKeyForCheck.startsWith("sb_secret_") ->
+            "SUPABASE_ANON_KEY looks like a Supabase SECRET key — never embed it in the app; use the anon / publishable key."
+        jwtRole != null && jwtRole != "anon" ->
+            "SUPABASE_ANON_KEY carries JWT role '$jwtRole' — only the 'anon' public key may be embedded in the APK."
+        else -> null
+    }
+}
+if (privilegedKeyProblem != null) {
+    throw GradleException("TABLE MASTER 25 backend configuration is invalid:\n - $privilegedKeyProblem")
+}
+
+if (supabaseConfigProblems.isNotEmpty()) {
+    val supabaseConfigMessage = "TABLE MASTER 25 backend configuration is missing:\n - " +
+        supabaseConfigProblems.joinToString("\n - ")
+    logger.warn("WARNING: $supabaseConfigMessage\nDebug builds will start without a backend; release builds are blocked.")
+    tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+        doFirst { throw GradleException(supabaseConfigMessage) }
+    }
+}
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }

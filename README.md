@@ -46,6 +46,26 @@ See [supabase/SETUP.md](supabase/SETUP.md) and run the SQL migrations in order:
 2. `supabase/migrations/002_rls_and_functions.sql`
 3. `supabase/migrations/003_seed_data.sql`
 4. `supabase/migrations/004_scalability_optimization.sql`
+5. `supabase/migrations/005_admin_monitoring.sql` (admin role, telemetry, admin metrics RPC)
+6. `supabase/migrations/006_admin_user_game_management.sql` (admin user/game management RPCs + email/role privacy lock)
+
+### Automatic backend connection (no in-app configuration)
+The Supabase **Project URL** and **anon public key** are injected at build time: GitHub Actions passes the
+`SUPABASE_URL` / `SUPABASE_ANON_KEY` secrets into Gradle, which writes them into `BuildConfig`. The APK
+connects automatically on launch, restores the persisted session (refreshing the token when expired) and
+verifies the account role against the backend. **Players never see or enter a backend URL / API key.**
+The CI workflow fails if the values are missing, and Gradle refuses to build with a `service_role` / secret key.
+
+### Role-based access
+| Account | After launch sees |
+| --- | --- |
+| Not signed in | Log In / Register screen (then first-run onboarding) |
+| Player (`role = player`) | Player dashboard only — no admin tile, no admin screens, no backend configuration |
+| Admin (`role = admin`, verified by the `is_current_user_admin()` RPC) | Player dashboard **plus** Admin Panel: Database Monitoring (15 metrics), User Management, Game Management, Admin Reports, Admin Settings (incl. emergency backend override for that device) |
+
+Admin routes render an *Admin access only* screen unless the backend confirmed the role in the current
+session, and every admin RPC is additionally guarded server-side (SECURITY DEFINER + role check). Players
+cannot promote themselves: `UPDATE (role)` on `public.users` is revoked from `authenticated`/`anon`.
 
 ### GitHub Secrets
 Configure these in **GitHub Repository → Settings → Secrets and variables → Actions**:
@@ -63,8 +83,9 @@ Configure these in **GitHub Repository → Settings → Secrets and variables �
 
 ## Workflows & Troubleshooting
 
-- **`.github/workflows/android-build.yml`**: Runs unit tests (`testDebugUnitTest`), builds & validates `app-debug.apk` on every push/PR to `main` and `develop`, and also builds a signed release APK if signing secrets exist.
+- **`.github/workflows/android-build.yml`**: Runs unit tests (`testDebugUnitTest`), builds `app-debug.apk`, **verifies the Supabase URL / anon key were baked into `BuildConfig`**, validates the APK and uploads it as artifact `TABLE-MASTER-25-Debug-APK` on every push/PR to `main`, `develop` and `fix/**` (also manual dispatch); builds a signed release APK too if signing secrets exist.
 - **`.github/workflows/android-release.yml`**: Dedicated signed release APK workflow triggered by version tags (`v*.*.*`) or manual dispatch.
 - **Troubleshooting**:
-  - *App shows "Backend offline"*: Add `SUPABASE_URL` & `SUPABASE_ANON_KEY` in GitHub Secrets and re-run build, OR enter them in **Profile & Settings → Backend Configuration** inside the app.
+  - *App shows "This build is missing the backend configuration"*: the APK was built without the secrets. Add `SUPABASE_URL` & `SUPABASE_ANON_KEY` in GitHub Secrets, re-run **Android Debug & CI Build** and reinstall the new APK. (There is intentionally no in-app field for players; a verified admin may set a per-device emergency override under **Admin Panel → Admin Settings**.)
+  - *Admin tile missing for an admin account*: run `UPDATE public.users SET role = 'admin' WHERE email = 'your-admin-email';` in the Supabase SQL Editor, then re-open the app (role is verified from the backend on every launch).
   - *Math To Unlock doesn't trigger on Xiaomi/Samsung*: Ensure both **Usage Access** and **Display Over Other Apps** are granted, and set Battery optimization to **Unrestricted**.

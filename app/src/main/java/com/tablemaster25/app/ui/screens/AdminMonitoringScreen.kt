@@ -28,6 +28,7 @@ import com.tablemaster25.app.data.remote.AdminDashboardMetricsDto
 import com.tablemaster25.app.data.remote.BackendUsageSnapshot
 import com.tablemaster25.app.data.remote.SupabaseClient
 import com.tablemaster25.app.ui.AppViewModel
+import com.tablemaster25.app.ui.AuthState
 import com.tablemaster25.app.ui.MainUiState
 import com.tablemaster25.app.ui.components.GameTopBar
 import com.tablemaster25.app.ui.components.MathyBanner
@@ -37,6 +38,19 @@ import java.time.Instant
 
 @Composable
 fun AdminMonitoringScreen(
+    state: MainUiState,
+    auth: AuthState,
+    vm: AppViewModel,
+    onBack: () -> Unit
+) {
+    // The screen is only composed for backend-verified admins; every RPC below is admin-gated server-side too.
+    AdminGate(auth = auth, onBack = onBack) {
+        AdminMonitoringContent(state = state, vm = vm, onBack = onBack)
+    }
+}
+
+@Composable
+private fun AdminMonitoringContent(
     state: MainUiState,
     vm: AppViewModel,
     onBack: () -> Unit
@@ -112,7 +126,7 @@ fun AdminMonitoringScreen(
                     Icon(Icons.Default.Refresh, contentDescription = "Live Refresh")
                 }
                 IconButton(onClick = {
-                    val report = buildExportReport(
+                    val report = buildAdminExportReport(
                         backendStatus = backendStatus,
                         selectedDays = selectedDays,
                         lastSync = lastSyncLabel,
@@ -162,7 +176,7 @@ fun AdminMonitoringScreen(
             if (isAdmin != true) {
                 item {
                     MathyBanner(
-                        message = "Admin metrics require connecting Supabase, running migration 005_admin_monitoring.sql, and signing in with an account promoted to role = 'admin'. Unavailable provider metrics are marked honestly below.",
+                        message = "Admin metrics are only available to accounts with the backend-verified admin role (migration 005_admin_monitoring.sql). Unavailable provider metrics are marked honestly below.",
                         mood = MathyMood.THINKING,
                         skinId = state.profile.robotSkinId
                     )
@@ -330,39 +344,4 @@ private fun AdminUsageBarChart(series: List<AdminDailySeriesPoint>) {
         }
     }
     Text("Cyan: DAU • Emerald: Active/Started Matches", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-private fun buildExportReport(
-    backendStatus: String,
-    selectedDays: Int,
-    lastSync: String,
-    server: AdminDashboardMetricsDto?,
-    client: BackendUsageSnapshot,
-    cacheHitPercent: String
-): String {
-    val egressMb = "%.3f".format(client.egressBytes / (1024.0 * 1024.0))
-    return buildString {
-        appendLine("# TABLE MASTER 25 — Admin Backend Monitoring Report")
-        appendLine("Window: Last $selectedDays day(s)")
-        appendLine("Status: $backendStatus")
-        appendLine("Last Sync: $lastSync")
-        appendLine()
-        appendLine("## Server Metrics (Supabase PostgreSQL)")
-        appendLine("- Total Registered Users: ${server?.totalRegisteredUsers ?: "Unavailable"}")
-        appendLine("- Daily Active Users: ${server?.dailyActiveUsers ?: "Unavailable"}")
-        appendLine("- Monthly Active Users: ${server?.monthlyActiveUsers ?: "Unavailable"}")
-        appendLine("- Currently Online Users: ${server?.currentlyOnlineUsers ?: "Unavailable"}")
-        appendLine("- Active Multiplayer Matches: ${server?.activeMultiplayerMatches ?: "Unavailable"}")
-        appendLine("- Peak Simultaneous Connections: ${server?.peakSimultaneousConnections ?: "Unavailable"}")
-        appendLine("- Database Storage Bytes: ${server?.databaseStorageBytes ?: "Unavailable"}")
-        appendLine("- Failed Matchmaking Requests: ${server?.failedMatchmakingRequests ?: "Unavailable"}")
-        appendLine("- Authentication Failures: ${server?.authenticationFailures ?: "Unavailable"}")
-        appendLine("- Database Errors: ${server?.databaseErrors ?: "Unavailable"}")
-        appendLine()
-        appendLine("## Client Device Telemetry (${client.monthKey})")
-        appendLine("- Device Egress: $egressMb MB (Project-wide total: Unavailable via SQL)")
-        appendLine("- API Request Count: ${client.apiCallsCount}")
-        appendLine("- Cache Hit Percentage: $cacheHitPercent (${client.cacheHitsCount} hits)")
-        appendLine("- Realtime Messages: ${client.realtimeMessagesCount}")
-    }
 }

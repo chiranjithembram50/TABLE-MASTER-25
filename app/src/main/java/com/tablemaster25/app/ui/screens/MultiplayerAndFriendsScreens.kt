@@ -36,7 +36,7 @@ fun OnlineCompetitionScreen(
     state: MainUiState,
     vm: AppViewModel,
     initialRoomCode: String = "",
-    onOpenSettings: () -> Unit,
+    onOpenAuth: () -> Unit,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -45,8 +45,8 @@ fun OnlineCompetitionScreen(
 
     var statusMsg by remember {
         mutableStateOf(
-            if (isReadyOnline) "Connected to Supabase! Pick Quick Match, 1v1, Group Battle, or AI Practice."
-            else "Backend offline or not signed in. Connect Supabase in Profile & Settings for live multiplayer — or train in clearly labeled AI Practice mode below!"
+            if (isReadyOnline) "Connected to TABLE MASTER 25 online! Pick Quick Match, 1v1, Group Battle, or AI Practice."
+            else "Not signed in or server unreachable. Log in to your account for live multiplayer — or train in clearly labeled AI Practice mode below!"
         )
     }
     var activeRoom by remember { mutableStateOf<QuickMatchResponse?>(null) }
@@ -149,10 +149,12 @@ fun OnlineCompetitionScreen(
                 MathyBanner(statusMsg, if (isReadyOnline) MathyMood.CELEBRATE else MathyMood.THINKING, state.profile.robotSkinId)
             }
 
-            if (!isReadyOnline) {
+            // Only accounts without a session are sent to the login gate; a signed-in player who is
+            // simply offline keeps the clearly labeled AI practice mode instead.
+            if (!supabase.isSignedIn()) {
                 item {
-                    OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
-                        Text("Configure Supabase & Sign In")
+                    OutlinedButton(onClick = onOpenAuth, modifier = Modifier.fillMaxWidth()) {
+                        Text("Log In / Register to Play Online")
                     }
                 }
             }
@@ -494,7 +496,7 @@ fun FriendsChallengeScreen(
                                                 }
                                                 .onFailure { statusText = it.message ?: "Could not create room." }
                                         } else {
-                                            statusText = "Connect & sign in to Supabase in Profile & Settings to host private rooms."
+                                            statusText = "Log in to your account to host private rooms."
                                         }
                                     }
                                 },
@@ -520,7 +522,7 @@ fun FriendsChallengeScreen(
                                             .onSuccess { statusText = "Joined room ${it.roomCode} (${it.status})! Open Online Competition to play." }
                                             .onFailure { statusText = it.message ?: "Could not join room." }
                                     } else {
-                                        statusText = "Connect & sign in to Supabase in Profile & Settings to join online room $roomCodeInput."
+                                        statusText = "Log in to your account to join online room $roomCodeInput."
                                     }
                                 }
                             },
@@ -547,7 +549,7 @@ fun FriendsChallengeScreen(
                                 scope.launch {
                                     vm.repo.supabase.searchPlayers(searchQuery)
                                         .onSuccess { results = it; statusText = "Found ${it.size} players." }
-                                        .onFailure { statusText = it.message ?: "Search requires Supabase sign-in." }
+                                        .onFailure { statusText = it.message ?: "Search requires you to be logged in." }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -596,7 +598,7 @@ fun LeaderboardScreen(
     )
     var selectedCol by remember { mutableStateOf("all_time_xp") }
     var entries by remember { mutableStateOf<List<LeaderboardEntryDto>>(emptyList()) }
-    var infoMsg by remember { mutableStateOf("Showing your local profile rank. Connect Supabase for live global rankings!") }
+    var infoMsg by remember { mutableStateOf("Showing your local profile rank. Log in for live global rankings!") }
 
     LaunchedEffect(selectedCol) {
         if (vm.repo.supabase.isConfigured) {

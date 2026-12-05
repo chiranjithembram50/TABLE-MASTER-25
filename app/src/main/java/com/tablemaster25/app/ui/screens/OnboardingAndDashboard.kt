@@ -30,10 +30,14 @@ import com.tablemaster25.app.domain.model.GameCatalog
 import com.tablemaster25.app.domain.model.MasteryStatus
 import com.tablemaster25.app.domain.model.SpacedRepetitionScheduler
 import com.tablemaster25.app.ui.AppViewModel
+import com.tablemaster25.app.ui.AuthState
 import com.tablemaster25.app.ui.MainUiState
+import com.tablemaster25.app.ui.NavigationPolicy
 import com.tablemaster25.app.ui.components.*
 
 sealed class AppRoute(val route: String) {
+    data object Loading : AppRoute("loading")
+    data object Auth : AppRoute("auth")
     data object Onboarding : AppRoute("onboarding")
     data object Dashboard : AppRoute("dashboard")
     data object LearnTables : AppRoute("learn_tables")
@@ -47,7 +51,12 @@ sealed class AppRoute(val route: String) {
     data object MyProgress : AppRoute("my_progress")
     data object AchievementsShop : AppRoute("achievements_shop")
     data object ProfileSettings : AppRoute("profile_settings")
+    data object AdminDashboard : AppRoute("admin_dashboard")
     data object AdminMonitoring : AppRoute("admin_monitoring")
+    data object AdminUsers : AppRoute("admin_users")
+    data object AdminGames : AppRoute("admin_games")
+    data object AdminReports : AppRoute("admin_reports")
+    data object AdminSettings : AppRoute("admin_settings")
 }
 
 @Composable
@@ -159,9 +168,11 @@ fun OnboardingScreen(
 @Composable
 fun DashboardScreen(
     state: MainUiState,
+    auth: AuthState,
     onNavigate: (String) -> Unit
 ) {
     val profile = state.profile
+    val showAdmin = NavigationPolicy.canAccessAdmin(auth)
     val masteredCount = state.tables.count {
         SpacedRepetitionScheduler.evaluateStatus(
             it.basicPassed, it.randomPassed, it.reversePassed, it.timedPassed,
@@ -182,7 +193,7 @@ fun DashboardScreen(
         GameCatalog.shopItems.firstOrNull { it.id == profile.avatarId }?.previewHex ?: 0xFF4CC9F0
     )
 
-    val tiles = listOf(
+    val baseTiles = listOf(
         DashboardTile(stringResource(R.string.section_learn_tables), "Tables 1 to 25 • 5 Levels", Icons.Default.MenuBook, listOf(Color(0xFF2563EB), Color(0xFF4CC9F0)), "$masteredCount/25", AppRoute.LearnTables.route),
         DashboardTile(stringResource(R.string.section_daily_mission), "Daily Quest, Spin & Box", Icons.Default.Today, listOf(Color(0xFFD97706), Color(0xFFFFB703)), "$missionDone/$missionTarget", AppRoute.DailyMission.route),
         DashboardTile(stringResource(R.string.section_play_games), "9 Full Playable Game Modes", Icons.Default.SportsEsports, listOf(Color(0xFF7209B7), Color(0xFFB5179E)), "9 MODES", AppRoute.PlayGames.route),
@@ -192,8 +203,22 @@ fun DashboardScreen(
         DashboardTile(stringResource(R.string.section_leaderboard), "Daily, Weekly, Accuracy & Streak", Icons.Default.Leaderboard, listOf(Color(0xFF4F46E5), Color(0xFF818CF8)), "RANKS", AppRoute.Leaderboard.route),
         DashboardTile(stringResource(R.string.section_my_progress), "Smart AI, Parent View & Certs", Icons.Default.Insights, listOf(Color(0xFF0D9488), Color(0xFF2DD4BF)), "AI", AppRoute.MyProgress.route),
         DashboardTile(stringResource(R.string.section_achievements), "Trophies, Robot & Car Skins", Icons.Default.Stars, listOf(Color(0xFF9333EA), Color(0xFFC084FC)), "${unlockedAchievements.size}/${state.achievements.size}", AppRoute.AchievementsShop.route),
-        DashboardTile(stringResource(R.string.section_profile_settings), "Auth, Languages, Theme & Audio", Icons.Default.Settings, listOf(Color(0xFF334155), Color(0xFF64748B)), "CFG", AppRoute.ProfileSettings.route)
+        DashboardTile(stringResource(R.string.section_profile_settings), "Account, Languages, Theme & Audio", Icons.Default.Settings, listOf(Color(0xFF334155), Color(0xFF64748B)), "CFG", AppRoute.ProfileSettings.route)
     )
+
+    // The Admin tile exists ONLY for accounts whose admin role was verified by the backend.
+    val tiles = if (showAdmin) {
+        baseTiles + DashboardTile(
+            "Admin Panel",
+            "Users, Games, Monitoring & Reports",
+            Icons.Default.AdminPanelSettings,
+            listOf(Color(0xFFBE123C), Color(0xFFFB7185)),
+            "ADMIN",
+            AppRoute.AdminDashboard.route
+        )
+    } else {
+        baseTiles
+    }
 
     LazyColumn(
         modifier = Modifier

@@ -17,9 +17,12 @@ import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.tablemaster25.app.domain.model.GameModeId
 import com.tablemaster25.app.ui.AppViewModel
+import com.tablemaster25.app.ui.AuthState
+import com.tablemaster25.app.ui.NavigationPolicy
 import com.tablemaster25.app.ui.components.ConfettiBurstOverlay
 import com.tablemaster25.app.ui.screens.*
 import com.tablemaster25.app.ui.theme.TableMasterTheme
@@ -39,6 +42,7 @@ class MainActivity : AppCompatActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsState()
+            val auth: AuthState by viewModel.authState.collectAsState()
             val navController = rememberNavController()
             val snackbarHostState = remember { SnackbarHostState() }
 
@@ -52,12 +56,6 @@ class MainActivity : AppCompatActivity() {
                 themeMode = state.settings.themeMode,
                 themeSkinId = state.profile.themeId
             ) {
-                val startDest = if (state.profile.onboardingCompleted) {
-                    AppRoute.Dashboard.route
-                } else {
-                    AppRoute.Onboarding.route
-                }
-
                 Scaffold(
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     modifier = Modifier
@@ -71,8 +69,14 @@ class MainActivity : AppCompatActivity() {
                     ) {
                         NavHost(
                             navController = navController,
-                            startDestination = startDest
+                            startDestination = AppRoute.Loading.route
                         ) {
+                            composable(AppRoute.Loading.route) {
+                                LoadingScreen()
+                            }
+                            composable(AppRoute.Auth.route) {
+                                AuthScreen(vm = viewModel)
+                            }
                             composable(AppRoute.Onboarding.route) {
                                 OnboardingScreen(
                                     vm = viewModel,
@@ -86,6 +90,7 @@ class MainActivity : AppCompatActivity() {
                             composable(AppRoute.Dashboard.route) {
                                 DashboardScreen(
                                     state = state,
+                                    auth = auth,
                                     onNavigate = { route -> navController.navigate(route) }
                                 )
                             }
@@ -134,7 +139,7 @@ class MainActivity : AppCompatActivity() {
                                     state = state,
                                     vm = viewModel,
                                     initialRoomCode = deepLinkRoomCode,
-                                    onOpenSettings = { navController.navigate(AppRoute.ProfileSettings.route) },
+                                    onOpenAuth = { navController.navigate(AppRoute.Auth.route) },
                                     onBack = { navController.popBackStack() }
                                 )
                             }
@@ -170,20 +175,89 @@ class MainActivity : AppCompatActivity() {
                                 ProfileSettingsScreen(
                                     state = state,
                                     vm = viewModel,
-                                    onOpenAdminMonitor = { navController.navigate(AppRoute.AdminMonitoring.route) },
+                                    onOpenAdminDashboard = { navController.navigate(AppRoute.AdminDashboard.route) },
+                                    onOpenAuth = { navController.navigate(AppRoute.Auth.route) },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+
+                            // ---- Admin routes: each screen re-checks the backend-verified role (AdminGate) ----
+                            composable(AppRoute.AdminDashboard.route) {
+                                AdminDashboardScreen(
+                                    state = state,
+                                    auth = auth,
+                                    vm = viewModel,
+                                    onNavigate = { route -> navController.navigate(route) },
                                     onBack = { navController.popBackStack() }
                                 )
                             }
                             composable(AppRoute.AdminMonitoring.route) {
                                 AdminMonitoringScreen(
                                     state = state,
+                                    auth = auth,
                                     vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.AdminUsers.route) {
+                                AdminUsersScreen(
+                                    state = state,
+                                    auth = auth,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.AdminGames.route) {
+                                AdminGamesScreen(
+                                    state = state,
+                                    auth = auth,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.AdminReports.route) {
+                                AdminReportsScreen(
+                                    state = state,
+                                    auth = auth,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.AdminSettings.route) {
+                                AdminSettingsScreen(
+                                    state = state,
+                                    auth = auth,
+                                    vm = viewModel,
+                                    onOpenMonitoring = { navController.navigate(AppRoute.AdminMonitoring.route) },
                                     onBack = { navController.popBackStack() }
                                 )
                             }
                         }
 
                         ConfettiBurstOverlay(triggerKey = state.confettiTrigger)
+                    }
+                }
+
+                // Role-based routing (NavigationPolicy is unit tested):
+                //   session? ─ no → Auth (Log In / Register)
+                //           └ yes → onboarding (first run) → Dashboard
+                // Admin routes are never chosen here; they are reachable only through
+                // UI that is rendered exclusively for backend-verified admins, and every
+                // admin screen additionally renders AccessDenied unless the role is verified.
+                val backStackEntry by navController.currentBackStackEntryAsState()
+                val currentRoute = backStackEntry?.destination?.route
+                LaunchedEffect(auth.status, state.profile.onboardingCompleted) {
+                    val targetRoute = when (NavigationPolicy.destinationFor(auth.status, state.profile.onboardingCompleted)) {
+                        NavigationPolicy.Destination.LOADING -> AppRoute.Loading.route
+                        NavigationPolicy.Destination.AUTH -> AppRoute.Auth.route
+                        NavigationPolicy.Destination.ONBOARDING -> AppRoute.Onboarding.route
+                        NavigationPolicy.Destination.DASHBOARD -> AppRoute.Dashboard.route
+                    }
+                    // null = NavHost has not composited its start destination yet (Loading).
+                    if (currentRoute == null || currentRoute == targetRoute) return@LaunchedEffect
+                    navController.navigate(targetRoute) {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
                     }
                 }
             }

@@ -23,7 +23,9 @@ import com.tablemaster25.app.domain.model.GameCatalog
 import com.tablemaster25.app.domain.model.MasteryStatus
 import com.tablemaster25.app.domain.model.SpacedRepetitionScheduler
 import com.tablemaster25.app.ui.AppViewModel
+import com.tablemaster25.app.ui.AuthStatus
 import com.tablemaster25.app.ui.MainUiState
+import com.tablemaster25.app.ui.NavigationPolicy
 import com.tablemaster25.app.ui.components.GameTopBar
 import com.tablemaster25.app.ui.components.MathyBanner
 import com.tablemaster25.app.ui.components.MathyMood
@@ -241,30 +243,35 @@ fun AchievementsShopScreen(
 fun ProfileSettingsScreen(
     state: MainUiState,
     vm: AppViewModel,
-    onOpenAdminMonitor: () -> Unit = {},
+    onOpenAdminDashboard: () -> Unit = {},
+    onOpenAuth: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val auth by vm.authState.collectAsState()
+    val backendConfigured = vm.repo.backend.isConfigured
+    // Admin entry points are rendered only for backend-verified admins.
+    val showAdmin = NavigationPolicy.canAccessAdmin(auth)
 
     var displayName by remember(state.profile.displayName) { mutableStateOf(state.profile.displayName) }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var authStatus by remember {
-        mutableStateOf(
-            if (vm.repo.supabase.isSignedIn()) "Signed in as ${vm.repo.supabase.getUserEmail()}"
-            else if (vm.repo.supabase.isConfigured) "Supabase configured — sign in or create account"
-            else "Local Offline Mode (add Supabase URL & Anon Key below for online multiplayer)"
-        )
-    }
-    var customUrl by remember(state.settings.customSupabaseUrl) { mutableStateOf(state.settings.customSupabaseUrl) }
-    var customKey by remember(state.settings.customSupabaseAnonKey) { mutableStateOf(state.settings.customSupabaseAnonKey) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
     var egressWarnMb by remember(state.settings.egressWarningMb) { mutableStateOf(state.settings.egressWarningMb.toString()) }
     var apiBudgetWarn by remember(state.settings.apiBudgetWarningCount) { mutableStateOf(state.settings.apiBudgetWarningCount.toString()) }
 
     val usageTracker = (vm.repo.backend as? SupabaseClient)?.usageTracker
     val usageSnapshot by (usageTracker?.snapshot ?: kotlinx.coroutines.flow.MutableStateFlow(BackendUsageSnapshot())).collectAsState()
     val rtActive by vm.repo.backend.isRealtimeConnected.collectAsState()
+
+    // Account status is derived live from the backend session (never from a stored role).
+    val accountStatus = when {
+        !backendConfigured -> "This build is missing the TABLE MASTER 25 backend configuration. Please install the official APK."
+        auth.status == AuthStatus.CHECKING -> "Restoring your account session…"
+        auth.status == AuthStatus.SIGNED_IN && auth.email.isNotBlank() -> "Signed in as ${auth.email}"
+        auth.status == AuthStatus.SIGNED_IN -> "Signed in"
+        else -> "Not signed in — log in or create an account to play online and sync progress."
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         GameTopBar(title = "Profile & Settings", onBack = onBack)
@@ -292,67 +299,59 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // Supabase Account Auth
+            // Cloud account (login / logout / sync). No backend URL or API key fields exist for players.
             item {
                 Card(shape = RoundedCornerShape(20.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Cloud Account & Sync", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                        Text(authStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("Password") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(onClick = {
-                                scope.launch {
-                                    vm.repo.supabase.signIn(email, password)
-                                        .onSuccess {
-                                            vm.repo.updateAuthState(email, true)
-                                            authStatus = "Signed in as $email"
-                                        }
-                                        .onFailure { authStatus = it.message ?: "Login failed" }
-                                }
-                            }, modifier = Modifier.weight(1f)) { Text("Sign In") }
-
-                            OutlinedButton(onClick = {
-                                scope.launch {
-                                    vm.repo.supabase.signUp(email, password)
-                                        .onSuccess {
-                                            vm.repo.updateAuthState(email, true)
-                                            authStatus = "Account created for $email!"
-                                        }
-                                        .onFailure { authStatus = it.message ?: "Sign up failed" }
-                                }
-                            }, modifier = Modifier.weight(1f)) { Text("Sign Up") }
+                        Text(accountStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        statusMessage?.let {
+                            Text(
+                                it,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (statusIsError) Color(0xFFFF6B6B) else Color(0xFF06D6A0)
+                            )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            TextButton(onClick = {
-                                scope.launch {
-                                    vm.repo.supabase.recoverPassword(email)
-                                        .onSuccess { authStatus = "Password reset email sent to $email" }
-                                        .onFailure { authStatus = it.message ?: "Reset failed" }
-                                }
-                            }) { Text("Reset Password") }
+                        if (auth.status == AuthStatus.SIGNED_OUT) {
+                            Button(
+                                onClick = onOpenAuth,
+                                enabled = backendConfigured,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (backendConfigured) "Log In / Register" else "Backend unavailable in this build") }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(onClick = {
+                                    scope.launch {
+                                        vm.repo.syncProgressWithSupabase()
+                                            .onSuccess { statusMessage = it; statusIsError = false }
+                                            .onFailure { statusMessage = it.message ?: "Sync error"; statusIsError = true }
+                                    }
+                                }, modifier = Modifier.weight(1f)) { Text("Sync Now") }
 
-                            TextButton(onClick = {
-                                scope.launch {
-                                    vm.repo.syncProgressWithSupabase()
-                                        .onSuccess { authStatus = it }
-                                        .onFailure { authStatus = it.message ?: "Sync error" }
-                                }
-                            }) { Text("Sync Now") }
+                                OutlinedButton(onClick = {
+                                    vm.signOut()
+                                    statusMessage = "Signed out."
+                                    statusIsError = false
+                                }, modifier = Modifier.weight(1f)) { Text("Logout", color = Color(0xFFFF6B6B)) }
+                            }
+                        }
+                    }
+                }
+            }
 
-                            if (vm.repo.supabase.isSignedIn()) {
-                                TextButton(onClick = {
-                                    vm.repo.supabase.clearSession()
-                                    scope.launch { vm.repo.updateAuthState("", false) }
-                                    authStatus = "Signed out."
-                                }) { Text("Logout", color = Color(0xFFFF6B6B)) }
+            // Admin entry — backend-verified admins only
+            if (showAdmin) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.border(2.dp, Color(0xFFE11D48), RoundedCornerShape(20.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Admin Panel", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = Color(0xFFE11D48))
+                            Text("Admin role verified by the backend for ${auth.email}.", fontSize = 12.sp)
+                            Button(onClick = onOpenAdminDashboard, modifier = Modifier.fillMaxWidth()) {
+                                Text("Open Admin Dashboard")
                             }
                         }
                     }
@@ -390,24 +389,7 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // Runtime Supabase Config (for testing without rebuilding APK)
-            item {
-                Card(shape = RoundedCornerShape(20.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Supabase Backend Configuration (Optional)", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
-                        OutlinedTextField(value = customUrl, onValueChange = { customUrl = it }, label = { Text("Supabase Project URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = customKey, onValueChange = { customKey = it }, label = { Text("Supabase Anon Public Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Button(onClick = {
-                            scope.launch {
-                                vm.repo.updateSettings { it.copy(customSupabaseUrl = customUrl.trim(), customSupabaseAnonKey = customKey.trim()) }
-                                authStatus = "Saved Supabase settings!"
-                            }
-                        }) { Text("Apply Backend Config") }
-                    }
-                }
-            }
-
-            // Free-Plan Usage Monitor & Configurable Warning Thresholds
+            // Device-side usage monitor (no backend configuration here)
             item {
                 Card(shape = RoundedCornerShape(20.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -455,18 +437,13 @@ fun ProfileSettingsScreen(
                                             apiBudgetWarningCount = apiBudgetWarn.toIntOrNull()?.coerceIn(50, 50_000) ?: 500
                                         )
                                     }
-                                    authStatus = "Updated Free-Plan monitoring thresholds!"
+                                    statusMessage = "Updated Free-Plan monitoring thresholds!"
+                                    statusIsError = false
                                 }
                             }, modifier = Modifier.weight(1f)) { Text("Save Alerts") }
                             OutlinedButton(onClick = { usageTracker?.resetMonthlyCounters() }, modifier = Modifier.weight(1f)) {
                                 Text("Reset Counters")
                             }
-                        }
-                        OutlinedButton(
-                            onClick = onOpenAdminMonitor,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Open Admin Backend Monitor (15 Metrics)")
                         }
                     }
                 }

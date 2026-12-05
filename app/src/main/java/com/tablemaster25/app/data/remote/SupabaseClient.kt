@@ -44,7 +44,10 @@ class SupabaseClient(
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .build(),
-    val usageTracker: BackendUsageTracker
+    val usageTracker: BackendUsageTracker,
+    // Dedicated store for the ADMIN-ONLY emergency backend override. It is separate from the
+    // normal user settings so that no player-facing code path can ever write to it.
+    private val adminOverrideStore: KeyValueStore = InMemoryKeyValueStore()
 ) : GameBackendPort {
 
     constructor(
@@ -58,7 +61,8 @@ class SupabaseClient(
     ) : this(
         sessionStore = SharedPreferencesKeyValueStore(context, "secure_session_prefs"),
         httpClient = httpClient,
-        usageTracker = usageTracker
+        usageTracker = usageTracker,
+        adminOverrideStore = SharedPreferencesKeyValueStore(context, "admin_backend_override")
     )
 
     val json = Json {
@@ -67,42 +71,65 @@ class SupabaseClient(
         encodeDefaults = true
     }
 
-    private var customUrl: String = ""
-    private var customAnonKey: String = ""
+    // ------------------------------------------------------------------
+    // Endpoint resolution
+    //
+    // The production endpoint comes from BuildConfig, which Gradle populates from the
+    // SUPABASE_URL / SUPABASE_ANON_KEY environment variables (GitHub Actions secrets).
+    // There is deliberately NO API for normal users to change the endpoint.
+    // The only exception is an admin-only emergency override stored in a separate
+    // preferences file, which is activated exclusively after the backend verified
+    // the signed-in account as admin (see AppViewModel / GameRepository).
+    // ------------------------------------------------------------------
+    @Volatile
+    private var adminOverrideActive = false
 
-    private var webSocket: WebSocket? = null
-    private var heartbeatJob: Job? = null
-    private var reconnectJob: Job? = null
-    private var activeRoomId: String? = null
-    private var reconnectAttempt = 0
-    private val wsScope = CoroutineScope(Dispatchers.IO)
+    private val buildUrl: String
+        get() = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
 
-    private val _realtimeEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
-    override val realtimeEvents: SharedFlow<String> = _realtimeEvents.asSharedFlow()
+    private val buildAnonKey: String
+        get() = BuildConfig.SUPABASE_ANON_KEY.trim()
 
-    private val _isRealtimeConnected = MutableStateFlow(false)
-    override val isRealtimeConnected: StateFlow<Boolean> = _isRealtimeConnected.asStateFlow()
+    private val storedOverrideUrl: String
+        get() = adminOverrideStore.getString("url", "").trim().trimEnd('/')
 
-    // In-memory TTL caches to eliminate redundant Supabase Free Plan REST reads
-    private val leaderboardCache = ConcurrentHashMap<String, TimedCacheEntry<List<LeaderboardEntryDto>>>()
-    private var tournamentCache: TimedCacheEntry<List<TournamentDto>>? = null
-    private var friendRequestCache: TimedCacheEntry<List<FriendRequestDto>>? = null
-    private val matchQuestionCache = ConcurrentHashMap<String, List<MatchQuestionDto>>()
-    private val submittedAnswerKeys = ConcurrentHashMap.newKeySet<String>()
-
-    override fun updateRuntimeConfig(url: String, anonKey: String) {
-        customUrl = url.trim().trimEnd('/')
-        customAnonKey = anonKey.trim()
-    }
+    private val storedOverrideAnonKey: String
+        get() = adminOverrideStore.getString("anon_key", "").trim()
 
     val activeUrl: String
-        get() = customUrl.ifBlank { BuildConfig.SUPABASE_URL.trim().trimEnd('/') }
+        get() = if (adminOverrideActive) storedOverrideUrl.ifBlank { buildUrl } else buildUrl
 
     val activeAnonKey: String
-        get() = customAnonKey.ifBlank { BuildConfig.SUPABASE_ANON_KEY.trim() }
+        get() = if (adminOverrideActive) storedOverrideAnonKey.ifBlank { buildAnonKey } else buildAnonKey
 
     override val isConfigured: Boolean
         get() = activeUrl.startsWith("http") && activeAnonKey.isNotBlank()
+
+    override val usesAdminBackendOverride: Boolean
+        get() = adminOverrideActive && storedOverrideUrl.isNotBlank()
+
+    override fun hasStoredAdminBackendOverride(): Boolean =
+        storedOverrideUrl.startsWith("http") && storedOverrideAnonKey.isNotBlank()
+
+    override fun storeAdminBackendOverride(url: String, anonKey: String) {
+        val trimmedUrl = url.trim().trimEnd('/')
+        val trimmedKey = anonKey.trim()
+        require(trimmedUrl.startsWith("http")) { "Backend URL must start with http:// or https://" }
+        require(trimmedKey.isNotBlank()) { "Anon public key must not be empty" }
+        require(!trimmedKey.startsWith("sb_secret_")) { "Never store the Supabase secret / service_role key in the app" }
+        adminOverrideStore.putString("url", trimmedUrl)
+        adminOverrideStore.putString("anon_key", trimmedKey)
+        adminOverrideActive = true
+    }
+
+    override fun activateAdminBackendOverride() {
+        if (hasStoredAdminBackendOverride()) adminOverrideActive = true
+    }
+
+    override fun clearAdminBackendOverride() {
+        adminOverrideStore.clear()
+        adminOverrideActive = false
+    }
 
     fun getAccessToken(): String = sessionStore.getString("access_token", "")
     override fun getUserId(): String = sessionStore.getString("user_id", "")
@@ -111,9 +138,110 @@ class SupabaseClient(
 
     private fun saveSession(session: SupabaseSession) {
         sessionStore.putString("access_token", session.accessToken)
-        sessionStore.putString("refresh_token", session.refreshToken)
-        sessionStore.putString("user_id", session.user?.id.orEmpty())
-        sessionStore.putString("user_email", session.user?.email.orEmpty())
+        if (session.refreshToken.isNotBlank()) {
+            sessionStore.putString("refresh_token", session.refreshToken)
+        }
+        session.user?.id?.takeIf { it.isNotBlank() }?.let { sessionStore.putString("user_id", it) }
+        session.user?.email?.takeIf { it.isNotBlank() }?.let { sessionStore.putString("user_email", it) }
+        val ttlSeconds = if (session.expiresIn > 0) session.expiresIn else DEFAULT_TOKEN_TTL_SECONDS
+        sessionStore.putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + ttlSeconds * 1000L)
+    }
+
+    private sealed class RefreshOutcome {
+        class Success(val session: SupabaseSession) : RefreshOutcome()
+        data object Rejected : RefreshOutcome()
+        data object NetworkError : RefreshOutcome()
+    }
+
+    /**
+     * Exchanges the stored refresh token for a fresh access token.
+     * 4xx auth rejections invalidate the session; transport errors / 429 / 5xx keep it.
+     */
+    private fun refreshAccessToken(refreshToken: String): RefreshOutcome {
+        return try {
+            val body = buildJsonObject { put("refresh_token", refreshToken) }
+                .toString()
+                .toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$activeUrl/auth/v1/token?grant_type=refresh_token")
+                .addHeader("apikey", activeAnonKey)
+                .post(body)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
+                when {
+                    resp.isSuccessful -> {
+                        val session = runCatching { json.decodeFromString<SupabaseSession>(raw) }.getOrNull()
+                        if (session == null || session.accessToken.isBlank()) RefreshOutcome.Rejected
+                        else RefreshOutcome.Success(session)
+                    }
+                    resp.code == 400 || resp.code == 401 || resp.code == 403 -> RefreshOutcome.Rejected
+                    else -> RefreshOutcome.NetworkError
+                }
+            }
+        } catch (e: IOException) {
+            RefreshOutcome.NetworkError
+        } catch (e: IllegalArgumentException) {
+            // Blank / malformed URL — backend not configured in this build.
+            RefreshOutcome.NetworkError
+        }
+    }
+
+    /**
+     * Restores a persisted session at app start. A still-valid access token is used as-is;
+     * an expired one is refreshed. Revoked sessions are cleared, network failures keep the
+     * session so offline learning continues to work and the token is retried later.
+     */
+    override suspend fun restoreSession(): SessionRestoreResult = withContext(Dispatchers.IO) {
+        val accessToken = sessionStore.getString("access_token", "")
+        val userId = sessionStore.getString("user_id", "")
+        val refreshToken = sessionStore.getString("refresh_token", "")
+        if (accessToken.isBlank() || userId.isBlank()) {
+            return@withContext SessionRestoreResult.NoSession
+        }
+        if (!isConfigured) {
+            return@withContext SessionRestoreResult.RestoredOffline
+        }
+        val expiresAt = sessionStore.getLong(KEY_EXPIRES_AT, 0L)
+        if (expiresAt > System.currentTimeMillis() + TOKEN_EXPIRY_SKEW_MS) {
+            return@withContext SessionRestoreResult.Restored
+        }
+        if (refreshToken.isBlank()) {
+            // Nothing to refresh with; keep the session, a later 401 will clear it.
+            return@withContext SessionRestoreResult.RestoredOffline
+        }
+        when (val outcome = refreshAccessToken(refreshToken)) {
+            is RefreshOutcome.Success -> {
+                saveSession(outcome.session)
+                SessionRestoreResult.Restored
+            }
+            is RefreshOutcome.Rejected -> {
+                clearSession()
+                SessionRestoreResult.Invalid
+            }
+            is RefreshOutcome.NetworkError -> SessionRestoreResult.RestoredOffline
+        }
+    }
+
+    /**
+     * Executes an authenticated request. On a 401 the stored refresh token is exchanged once
+     * for a new access token and the request is retried a single time.
+     */
+    private fun executeWithAuthRetry(builder: Request.Builder): Response {
+        val response = httpClient.newCall(builder.build()).execute()
+        if (response.code != 401) return response
+        val refreshToken = sessionStore.getString("refresh_token", "")
+        if (refreshToken.isBlank()) return response
+        val outcome = refreshAccessToken(refreshToken)
+        if (outcome !is RefreshOutcome.Success) return response
+        response.close()
+        saveSession(outcome.session)
+        val retried = builder
+            .removeHeader("Authorization")
+            .addHeader("Authorization", "Bearer ${outcome.session.accessToken}")
+            .build()
+        return httpClient.newCall(retried).execute()
     }
 
     override fun clearSession() {
@@ -336,8 +464,42 @@ class SupabaseClient(
         put("p_longest_streak", longestStreak)
     })
 
-    override suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>> =
-        getRestList("/rest/v1/users?or=(player_code.ilike.*${query.trim()}*,email.ilike.*${query.trim()}*)&select=id,player_code,user_profiles(display_name,level,total_xp)&limit=15")
+    /**
+     * Player lookup for friend invites. Matches PUBLIC player codes and display names only —
+     * email addresses are never exposed to clients (migration 006 removes client read access
+     * to users.email / users.role).
+     */
+    override suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>> {
+        val q = query.trim()
+        if (q.isEmpty()) return Result.success(emptyList())
+        val selectUsers = "select=id,player_code,user_profiles(display_name,level,total_xp)&limit=15"
+
+        val byCode = getRestList<FriendSearchDto>("/rest/v1/users?player_code=ilike.*$q*&$selectUsers")
+        val byName = getRestList<PlayerNameSearchRow>(
+            "/rest/v1/user_profiles?display_name=ilike.*$q*&select=user_id,display_name,level,total_xp&limit=15"
+        )
+        if (byCode.isFailure && byName.isFailure) {
+            return Result.failure(byCode.exceptionOrNull() ?: byName.exceptionOrNull() ?: IllegalStateException("Search failed"))
+        }
+
+        val merged = LinkedHashMap<String, FriendSearchDto>()
+        byCode.getOrDefault(emptyList()).forEach { merged[it.id] = it }
+
+        val extraIds = byName.getOrDefault(emptyList()).map { it.userId }.filter { it.isNotBlank() && it !in merged }.distinct().take(15)
+        val codesForNames = if (extraIds.isEmpty()) emptyList() else
+            getRestList<FriendSearchDto>("/rest/v1/users?id=in.(${extraIds.joinToString(",")})&$selectUsers").getOrDefault(emptyList())
+
+        byName.getOrDefault(emptyList()).forEach { row ->
+            if (row.userId.isBlank() || row.userId in merged) return@forEach
+            val withCode = codesForNames.firstOrNull { it.id == row.userId }
+            merged[row.userId] = withCode ?: FriendSearchDto(
+                id = row.userId,
+                playerCode = "",
+                profile = FriendProfileSnippet(displayName = row.displayName, level = row.level, totalXp = row.totalXp)
+            )
+        }
+        return Result.success(merged.values.toList())
+    }
 
     override suspend fun sendFriendRequest(receiverId: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isConfigured || !isSignedIn()) return@withContext Result.failure(IllegalStateException("Not signed in"))
@@ -384,6 +546,29 @@ class SupabaseClient(
         callRpc("get_admin_dashboard_metrics", buildJsonObject {
             put("p_days", days.coerceIn(1, 90))
         })
+
+    // ---- Admin-only operations (server re-checks the admin role on every call) ----
+
+    override suspend fun adminListUsers(limit: Int, offset: Int, search: String): Result<List<AdminUserDto>> =
+        callRpc("admin_list_users", buildJsonObject {
+            put("p_limit", limit.coerceIn(1, 200))
+            put("p_offset", offset.coerceAtLeast(0))
+            put("p_search", search.trim())
+        })
+
+    override suspend fun adminSetUserRole(userId: String, role: String): Result<AdminRoleUpdateDto> =
+        callRpc("admin_set_user_role", buildJsonObject {
+            put("p_user_id", userId.trim())
+            put("p_role", role.trim().lowercase())
+        })
+
+    override suspend fun adminListRecentMatches(limit: Int): Result<List<AdminMatchDto>> =
+        callRpc("admin_list_recent_matches", buildJsonObject {
+            put("p_limit", limit.coerceIn(1, 200))
+        })
+
+    override suspend fun adminGameStats(): Result<List<AdminTableStatDto>> =
+        callRpc("admin_game_stats", buildJsonObject {})
 
     override suspend fun logTelemetryEvent(eventType: String, detail: String) {
         if (!isConfigured) return
@@ -524,10 +709,13 @@ class SupabaseClient(
                     .addHeader("apikey", activeAnonKey)
                     .addHeader("Authorization", "Bearer ${getAccessToken()}")
                     .post(payload.toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
+                executeWithAuthRetry(req).use { resp ->
                     val raw = resp.body?.string().orEmpty()
                     usageTracker.recordApiCall((payload.length + raw.length).toLong())
+                    if (resp.code == 401) {
+                        clearSession()
+                        error("Your session has expired. Please sign in again.")
+                    }
                     if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
                     if (T::class == JsonObject::class && raw.isBlank()) {
                         @Suppress("UNCHECKED_CAST")
@@ -551,7 +739,7 @@ class SupabaseClient(
                 if (token.isNotBlank()) {
                     builder.addHeader("Authorization", "Bearer $token")
                 }
-                httpClient.newCall(builder.build()).execute().use { resp ->
+                executeWithAuthRetry(builder).use { resp ->
                     val raw = resp.body?.string().orEmpty()
                     usageTracker.recordApiCall(raw.length.toLong())
                     if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
@@ -574,5 +762,8 @@ class SupabaseClient(
         const val LEADERBOARD_CACHE_TTL_MS = 60_000L
         const val TOURNAMENT_CACHE_TTL_MS = 300_000L
         const val FRIEND_REQ_CACHE_TTL_MS = 15_000L
+        const val KEY_EXPIRES_AT = "expires_at"
+        const val DEFAULT_TOKEN_TTL_SECONDS = 3600L
+        const val TOKEN_EXPIRY_SKEW_MS = 60_000L
     }
 }

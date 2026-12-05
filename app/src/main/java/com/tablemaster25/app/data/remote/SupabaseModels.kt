@@ -96,6 +96,15 @@ data class FriendProfileSnippet(
     @SerialName("total_xp") val totalXp: Int = 0
 )
 
+/** Row of the public display-name search used by friend invites (never exposes emails). */
+@Serializable
+data class PlayerNameSearchRow(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("display_name") val displayName: String = "Player",
+    val level: Int = 1,
+    @SerialName("total_xp") val totalXp: Int = 0
+)
+
 @Serializable
 data class FriendRequestDto(
     val id: String = "",
@@ -120,6 +129,48 @@ data class AdminDailySeriesPoint(
     val dau: Int = 0,
     val matches: Int = 0,
     val failures: Int = 0
+)
+
+// ---- Admin-only DTOs (returned by admin-gated SECURITY DEFINER RPCs, migration 006) ----
+
+@Serializable
+data class AdminUserDto(
+    val id: String = "",
+    val email: String = "",
+    @SerialName("player_code") val playerCode: String = "",
+    val role: String = "player",
+    @SerialName("display_name") val displayName: String = "Player",
+    val level: Int = 1,
+    @SerialName("total_xp") val totalXp: Long = 0L,
+    @SerialName("total_questions") val totalQuestions: Long = 0L,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("last_seen_at") val lastSeenAt: String = ""
+)
+
+@Serializable
+data class AdminRoleUpdateDto(
+    val ok: Boolean = false,
+    @SerialName("user_id") val userId: String = "",
+    val role: String = "player"
+)
+
+@Serializable
+data class AdminMatchDto(
+    val id: String = "",
+    val mode: String = "",
+    val status: String = "",
+    @SerialName("started_at") val startedAt: String = "",
+    @SerialName("ended_at") val endedAt: String? = null,
+    @SerialName("player_count") val playerCount: Long = 0L,
+    @SerialName("answers_submitted") val answersSubmitted: Long = 0L
+)
+
+@Serializable
+data class AdminTableStatDto(
+    @SerialName("table_number") val tableNumber: Int = 0,
+    val attempts: Long = 0L,
+    val correct: Long = 0L,
+    @SerialName("accuracy_percent") val accuracyPercent: Int = 0
 )
 
 @Serializable

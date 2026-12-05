@@ -53,7 +53,7 @@ class AdminSecurityAndTelemetryTest {
             usageTracker = BackendUsageTracker(InMemoryKeyValueStore())
         )
         client.clearSession()
-        client.updateRuntimeConfig(server.url("/").toString().trimEnd('/'), "anon-key-test")
+        client.storeAdminBackendOverride(server.url("/").toString(), "anon-key-test")
     }
 
     @After

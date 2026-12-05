@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - develop
+      - 'fix/**'
   pull_request:
     branches:
       - main
@@ -56,6 +57,30 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: ./gradlew assembleDebug --stacktrace --console=plain
+
+      - name: Verify Supabase config is baked into the APK build (BuildConfig)
+        run: |
+          BC="$(find app/build/generated -name BuildConfig.java -path '*debug*' | head -n 1)"
+          if [ -z "$BC" ]; then
+            echo "::error::Generated BuildConfig.java not found — cannot verify Supabase injection."
+            exit 1
+          fi
+          echo "Inspecting $BC"
+          # Print only masked evidence — never echo the anon key itself.
+          grep -E 'SUPABASE_URL|SUPABASE_ANON_KEY' "$BC" | sed -E 's/(SUPABASE_ANON_KEY = ")[^"]{6}[^"]*"/\1******"/'
+          if ! grep -Eq 'SUPABASE_URL = "https://[^"]+"' "$BC"; then
+            echo "::error::BuildConfig.SUPABASE_URL is empty or not an https URL. Check the SUPABASE_URL repository secret."
+            exit 1
+          fi
+          if grep -Eq 'SUPABASE_ANON_KEY = ""' "$BC"; then
+            echo "::error::BuildConfig.SUPABASE_ANON_KEY is empty. Check the SUPABASE_ANON_KEY repository secret."
+            exit 1
+          fi
+          if grep -Eq 'SUPABASE_ANON_KEY = "sb_secret_' "$BC"; then
+            echo "::error::A Supabase SECRET key was injected — only the anon / publishable key is allowed."
+            exit 1
+          fi
+          echo "Supabase URL & anon key are baked into BuildConfig: OK"
 
       - name: Validate Debug APK
         run: |
