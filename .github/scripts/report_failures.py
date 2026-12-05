@@ -11,7 +11,7 @@ import os
 import re
 import sys
 
-MAX_ITEMS = 12
+MAX_ITEMS = 40
 MAX_LINE = 500
 TEST_RESULTS_GLOB = "app/build/test-results/testDebugUnitTest/*.xml"
 

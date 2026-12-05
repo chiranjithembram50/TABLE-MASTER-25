@@ -29,6 +29,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -70,6 +71,27 @@ class SupabaseClient(
         isLenient = true
         encodeDefaults = true
     }
+
+    // ---- Realtime (Supabase WebSocket) state ----
+    private var webSocket: WebSocket? = null
+    private var heartbeatJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var activeRoomId: String? = null
+    private var reconnectAttempt = 0
+    private val wsScope = CoroutineScope(Dispatchers.IO)
+
+    private val _realtimeEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    override val realtimeEvents: SharedFlow<String> = _realtimeEvents.asSharedFlow()
+
+    private val _isRealtimeConnected = MutableStateFlow(false)
+    override val isRealtimeConnected: StateFlow<Boolean> = _isRealtimeConnected.asStateFlow()
+
+    // In-memory TTL caches to eliminate redundant Supabase Free Plan REST reads
+    private val leaderboardCache = ConcurrentHashMap<String, TimedCacheEntry<List<LeaderboardEntryDto>>>()
+    private var tournamentCache: TimedCacheEntry<List<TournamentDto>>? = null
+    private var friendRequestCache: TimedCacheEntry<List<FriendRequestDto>>? = null
+    private val matchQuestionCache = ConcurrentHashMap<String, List<MatchQuestionDto>>()
+    private val submittedAnswerKeys = ConcurrentHashMap.newKeySet<String>()
 
     // ------------------------------------------------------------------
     // Endpoint resolution
