@@ -143,10 +143,15 @@ object SupabaseEndpoints {
     /**
      * Runtime guard: an endpoint may contain each Supabase API base at most once. This turns a
      * future concatenation bug into an immediate, readable failure instead of a PGRST125 404.
+     *
+     * A lookahead is used for the boundary so that adjacent duplicates such as
+     * `/auth/v1/auth/v1/signup` are counted twice: a consuming group would eat the second
+     * occurrence's leading slash and `findAll` (which never reports overlapping matches) would
+     * only see one.
      */
     private fun assertSingleApiPath(url: String) {
         API_PATH_SUFFIXES.forEach { suffix ->
-            val occurrences = Regex("/${Regex.escape(suffix)}(/|$|\\?)").findAll(url).count()
+            val occurrences = Regex("/${Regex.escape(suffix)}(?=/|$|\\?)").findAll(url).count()
             check(occurrences <= 1) {
                 "Invalid Supabase endpoint: \"/$suffix\" appears $occurrences times in $url. " +
                     "The project root must not contain an API path."

@@ -125,9 +125,32 @@ class SupabaseEndpointsTest {
     fun duplicatedAuthPathIsRejectedAtRuntime() {
         // If a future change appends the base path twice, fail loudly instead of sending a 404.
         val failure = runCatching { SupabaseEndpoints.auth("$projectUrl/auth/v1", "/signup") }
+        assertTrue("A duplicated /auth/v1 base path must be rejected", failure.isFailure)
+        assertTrue(
+            "Expected an 'appears 2 times' explanation, got: ${failure.exceptionOrNull()?.message}",
+            failure.exceptionOrNull()?.message?.contains("appears 2 times") == true
+        )
+    }
+
+    @Test
+    fun duplicatedRestPathIsRejectedAtRuntime() {
+        val failure = runCatching { SupabaseEndpoints.rest("$projectUrl/rest/v1", "/leaderboard") }
+        assertTrue("A duplicated /rest/v1 base path must be rejected", failure.isFailure)
+        assertTrue(
+            failure.exceptionOrNull()?.message?.contains("/rest/v1") == true
+        )
+    }
+
+    @Test
+    fun adjacentDuplicateCountingIsNotFooledByOverlappingPaths() {
+        // Guards the guard: /auth/v1/auth/v1/ must count as two occurrences, not one.
+        val failure = runCatching {
+            SupabaseEndpoints.auth("$projectUrl/auth/v1/auth/v1", "/signup")
+        }
         assertTrue(failure.isFailure)
         assertTrue(
-            failure.exceptionOrNull()?.message?.contains("appears 2 times") == true
+            "Expected 'appears 3 times', got: ${failure.exceptionOrNull()?.message}",
+            failure.exceptionOrNull()?.message?.contains("appears 3 times") == true
         )
     }
 
