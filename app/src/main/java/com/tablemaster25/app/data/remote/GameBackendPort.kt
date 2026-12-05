@@ -52,6 +52,10 @@ interface GameBackendPort {
     suspend fun sendFriendRequest(receiverId: String): Result<Unit>
     suspend fun fetchIncomingRequests(forceRefresh: Boolean = false): Result<List<FriendRequestDto>>
 
+    suspend fun isCurrentUserAdmin(): Result<Boolean>
+    suspend fun fetchAdminDashboardMetrics(days: Int = 30): Result<AdminDashboardMetricsDto>
+    suspend fun logTelemetryEvent(eventType: String, detail: String = "")
+
     fun connectRealtimeRoom(roomId: String)
     fun disconnectRealtime()
 }

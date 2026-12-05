@@ -113,3 +113,27 @@ data class TournamentDto(
     @SerialName("reward_coins") val rewardCoins: Int = 300,
     @SerialName("reward_diamonds") val rewardDiamonds: Int = 5
 )
+
+@Serializable
+data class AdminDailySeriesPoint(
+    val date: String = "",
+    val dau: Int = 0,
+    val matches: Int = 0,
+    val failures: Int = 0
+)
+
+@Serializable
+data class AdminDashboardMetricsDto(
+    @SerialName("total_registered_users") val totalRegisteredUsers: Long? = null,
+    @SerialName("daily_active_users") val dailyActiveUsers: Long? = null,
+    @SerialName("monthly_active_users") val monthlyActiveUsers: Long? = null,
+    @SerialName("currently_online_users") val currentlyOnlineUsers: Long? = null,
+    @SerialName("active_multiplayer_matches") val activeMultiplayerMatches: Long? = null,
+    @SerialName("peak_simultaneous_connections") val peakSimultaneousConnections: Int? = null,
+    @SerialName("database_storage_bytes") val databaseStorageBytes: Long? = null,
+    @SerialName("failed_matchmaking_requests") val failedMatchmakingRequests: Long? = null,
+    @SerialName("authentication_failures") val authenticationFailures: Long? = null,
+    @SerialName("database_errors") val databaseErrors: Long? = null,
+    @SerialName("daily_series") val dailySeries: List<AdminDailySeriesPoint> = emptyList(),
+    @SerialName("synced_at") val syncedAt: String = ""
+)

@@ -47,6 +47,7 @@ sealed class AppRoute(val route: String) {
     data object MyProgress : AppRoute("my_progress")
     data object AchievementsShop : AppRoute("achievements_shop")
     data object ProfileSettings : AppRoute("profile_settings")
+    data object AdminMonitoring : AppRoute("admin_monitoring")
 }
 
 @Composable

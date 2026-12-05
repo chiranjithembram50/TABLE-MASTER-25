@@ -170,6 +170,14 @@ class MainActivity : AppCompatActivity() {
                                 ProfileSettingsScreen(
                                     state = state,
                                     vm = viewModel,
+                                    onOpenAdminMonitor = { navController.navigate(AppRoute.AdminMonitoring.route) },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.AdminMonitoring.route) {
+                                AdminMonitoringScreen(
+                                    state = state,
+                                    vm = viewModel,
                                     onBack = { navController.popBackStack() }
                                 )
                             }
