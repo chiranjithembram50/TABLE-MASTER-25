@@ -60,7 +60,8 @@ object AuthWebsite {
         val rest = value.substringAfter("://")
         val host = rest.substringBefore('/').lowercase()
         if (host.isBlank() || !HOST_REGEX.matches(host)) return ""
-        val path = if (rest.contains('/')) "/" + rest.substringAfter('/').trimEnd('/') else ""
+        val tail = rest.substringAfter('/', "").trimEnd('/')
+        val path = if (tail.isBlank()) "" else "/$tail"
         return "$scheme://$host$path"
     }
 

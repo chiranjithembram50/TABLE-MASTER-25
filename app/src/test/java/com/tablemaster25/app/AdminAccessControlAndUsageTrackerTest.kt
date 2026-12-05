@@ -332,10 +332,14 @@ class AdminAccessControlAndUsageTrackerTest {
             .filter { it.contains("buildConfigField") }
             .map { it.trim() }
         assertTrue("Supabase config must be injected", injectedFields.isNotEmpty())
+        // The verification-website origin is public information - it is the same HTTPS URL the
+        // player sees in every account email - so it may be compiled in. Nothing else may.
+        val publicFields = listOf("SUPABASE_URL", "SUPABASE_ANON_KEY", "AUTH_SITE_URL")
         injectedFields.forEach { line ->
             assertTrue(
-                "Only the project URL and the PUBLIC anon key may be compiled into the app: $line",
-                line.contains("SUPABASE_URL") || line.contains("SUPABASE_ANON_KEY")
+                "Only the project URL, the PUBLIC anon key and the public verification-website URL " +
+                    "may be compiled into the app: $line",
+                publicFields.any { line.contains(it) }
             )
         }
         assertFalse("Build must not inject a service role key", buildSrc.contains(Regex("(?i)service_role")))

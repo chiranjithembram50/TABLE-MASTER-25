@@ -299,13 +299,23 @@ fun CloudSignUpScreen(
                                 color = if (pending) Color(0xFFFFD166) else Color(0xFF06D6A0)
                             )
                         }
+                        if (pending) {
+                            // Required verification-pending wording, always shown while the
+                            // confirmation link has not been opened yet.
+                            Text(
+                                "Please check your email to verify your TABLE MASTER 25 account.",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         Text(
                             auth.message ?: if (pending) {
-                                "Please check your email to verify your TABLE MASTER 25 account."
+                                "Account created successfully. Please verify your email before signing in."
                             } else {
                                 "Registration complete. Cloud sync is active for this device."
                             },
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (pending) {
