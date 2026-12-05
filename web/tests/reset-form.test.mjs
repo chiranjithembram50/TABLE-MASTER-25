@@ -95,7 +95,12 @@ describe('the reset form a player actually submits', () => {
   test('a triple submit changes the password exactly once', async () => {
     const result = await interact(VALID_RESET_LINK, { submissions: 3 });
 
-    assert.equal(result.dispatched, 3, 'all three taps reached the handler');
+    // The harness now clicks the real button, so taps 2 and 3 hit a disabled button and cannot
+    // even reach the handler - a stronger guarantee than the old in-flight flag alone.
+    assert.equal(result.dispatched, 1, 'only the first tap can submit');
+    assert.equal(result.clicks[0].submitted, true, 'the first tap really submitted the form');
+    assert.equal(result.clicks[1].reason, 'disabled', 'the second tap is refused while submitting');
+    assert.equal(result.clicks[2].reason, 'disabled', 'the third tap is refused while submitting');
     assert.equal(result.fetchCalls.length, 1, 'only one request was sent');
     assert.equal(result.fetchCalls[0].method, 'PUT');
     assert.equal(result.fetchCalls[0].url, 'https://rezwxgyjnpwvcpredsfj.supabase.co/auth/v1/user');
@@ -110,6 +115,56 @@ describe('the reset form a player actually submits', () => {
     );
     const doneAt = Number(result.storage.find(([key]) => key === 'tm25_reset_completed')?.[1]);
     assert.ok(Math.abs(Date.now() - doneAt) < 60_000, 'the success timestamp is recorded, not a bare flag');
+  });
+
+  test('mismatched passwords are flagged red, block the button and never reach Supabase', async () => {
+    const result = await interact(VALID_RESET_LINK, { password: 'tables25', confirm: 'different9' });
+
+    assert.deepEqual(result.fetchCalls, [], 'no request is sent when the passwords differ');
+    assert.equal(result.clicks[0].reason, 'disabled', 'the click cannot submit a disabled button');
+    assert.deepEqual(result.dump.errors, ['', 'Passwords do not match.'], 'the required message, in the confirm field');
+
+    const [password, confirm] = result.dump.inputs;
+    assert.match(confirm.fieldClass, /field--invalid/, 'the confirmation field gets the red border');
+    assert.equal(confirm.ariaInvalid, 'true');
+    assert.doesNotMatch(password.fieldClass, /field--invalid/, 'the first field is not blamed for the mismatch');
+    assert.equal(result.dump.matchText, '', 'no green confirmation while they differ');
+    assert.equal(submitButton(result).disabled, true);
+    assert.equal(result.dump.title, 'TABLE MASTER 25 \u2013 RESET YOUR PASSWORD', 'still on the reset page');
+  });
+
+  test('matching passwords clear the error, turn green and enable the button', async () => {
+    // submissions: 0 - inspect the form as the player sees it BEFORE clicking, because a successful
+    // submit replaces the page with the success view and the fields disappear with it.
+    const typed = await interact(VALID_RESET_LINK, { submissions: 0, password: 'tables25', confirm: 'tables25' });
+
+    assert.deepEqual(typed.dump.errors.filter(Boolean), [], 'no error text remains');
+    assert.equal(typed.dump.matchText, 'Passwords match', 'the green confirmation is shown');
+    for (const input of typed.dump.inputs) {
+      assert.match(input.fieldClass, /field--valid/, `${input.id} gets the green border`);
+      assert.doesNotMatch(input.fieldClass, /field--invalid/);
+      assert.equal(input.ariaInvalid, 'false');
+    }
+    assert.equal(submitButton(typed).disabled, false, 'the button is enabled once the pair matches');
+    assert.deepEqual(typed.fetchCalls, [], 'typing alone contacts nobody');
+
+    // And clicking that enabled button really does change the password.
+    const submitted = await interact(VALID_RESET_LINK, { password: 'tables25', confirm: 'tables25' });
+    assert.equal(submitted.clicks[0].submitted, true, 'the button was clickable and submitted');
+    assert.equal(submitted.fetchCalls.length, 1);
+    assert.equal(submitted.fetchCalls[0].method, 'PUT');
+    assert.match(submitted.dump.text, /PASSWORD RESET SUCCESSFUL/);
+  });
+
+  test('a password below the minimum length is refused before any request', async () => {
+    const result = await interact(VALID_RESET_LINK, { password: 'abc', confirm: 'abc' });
+
+    assert.deepEqual(result.fetchCalls, [], 'nothing is sent');
+    assert.equal(result.clicks[0].reason, 'disabled');
+    assert.match(result.dump.errors[0], /at least 6 characters \(currently 3\)/);
+    assert.match(result.dump.inputs[0].fieldClass, /field--invalid/);
+    assert.equal(result.dump.matchText, '', 'matching but too short is not shown as accepted');
+    assert.equal(submitButton(result).disabled, true);
   });
 
   test('a refresh after success still shows the success page and never restarts the flow', async () => {
@@ -137,7 +192,10 @@ describe('the reset form a player actually submits', () => {
     assert.match(result.dump.text, /Password is too weak/i);
     assert.doesNotMatch(result.dump.text, /PASSWORD RESET SUCCESSFUL/i);
     assert.deepEqual(result.dump.inputs.map((input) => input.id), ['password', 'confirmPassword']);
-    assert.equal(submitButton(result).disabled, false, 'the button is usable again after the failure');
+    // The password fields are never re-filled after a failure (a password is not kept in the DOM),
+    // so the button correctly waits for a fresh matching pair instead of looking clickable.
+    assert.equal(submitButton(result).disabled, true, 'the button waits for a matching pair again');
+    assert.match(submitButton(result).title, /must match/i);
     assert.equal(
       result.storage.some(([key]) => key === 'tm25_recovery_session'),
       true,

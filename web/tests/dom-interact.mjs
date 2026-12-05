@@ -1,6 +1,6 @@
 /**
- * Boots `site.js` inside the DOM stub, fills the password reset form and
- * submits it, so the things a browser would do can be asserted automatically:
+ * Boots `site.js` inside the DOM stub, fills the password reset form and CLICKS the real
+ * RESET PASSWORD button, so the things a browser would do can be asserted automatically:
  * the double-submit guard, the single real `PUT /auth/v1/user`, what is written
  * to sessionStorage, and which page the player ends up on.
  *
@@ -64,20 +64,43 @@ function findByTag(node, tag) {
 
 const before = dom.dump();
 
+// Fill the fields the way a player typing would, so the live validation runs and enables the
+// button exactly as it does in a browser.
 const setPassword = (id, value) => {
   const input = dom.document.getElementById(id);
   if (!input) return false;
-  input.value = value;
+  input.typeValue(value);
   return true;
 };
 const filled = setPassword('password', password) && setPassword('confirmPassword', confirm);
 
 const form = findByTag(dom.view, 'FORM');
-let dispatched = 0;
-if (form && filled && submissions > 0) {
-  // Two dispatches in the same tick is exactly what a double tap produces.
-  for (let index = 0; index < submissions; index += 1) dispatched += form.dispatch('submit');
+
+function findSubmitButton(node) {
+  if (!node) return null;
+  if ((node.tagName || '').toUpperCase() === 'BUTTON' && node.getAttribute('data-action') === 'submit_reset') return node;
+  for (const child of node.children || []) {
+    const found = findSubmitButton(child);
+    if (found) return found;
+  }
+  return null;
 }
+
+/**
+ * THE POINT OF THIS HARNESS: click the actual RESET PASSWORD button.
+ *
+ * It used to call `form.dispatch('submit')`, which fires an event no browser ever fired - the
+ * button sits outside the <form>, so a real click did nothing while every test passed. Clicking the
+ * button reproduces the player's action, including "nothing happens" when the button is not
+ * associated with a form or is disabled.
+ */
+const submitButton = findSubmitButton(dom.view);
+const clicks = [];
+if (filled && submitButton && submissions > 0) {
+  // Two clicks in the same tick is exactly what a double tap produces.
+  for (let index = 0; index < submissions; index += 1) clicks.push(submitButton.click());
+}
+const dispatched = clicks.filter((result) => result.submitted).length;
 await new Promise((resolve) => setTimeout(resolve, 80));
 
 process.stdout.write(
@@ -87,6 +110,11 @@ process.stdout.write(
     dispatched,
     filled,
     hadForm: Boolean(form),
+    formId: form ? form.getAttribute('id') : '',
+    hadSubmitButton: Boolean(submitButton),
+    buttonAssociatedWithForm: Boolean(submitButton && submitButton.associatedForm()),
+    buttonDisabledBeforeClick: Boolean(submitButton && clicks.length === 0),
+    clicks,
     before: { text: before.text, buttons: before.buttons, inputs: before.inputs },
     dump: dom.dump(),
     fetchCalls: dom.fetchCalls,

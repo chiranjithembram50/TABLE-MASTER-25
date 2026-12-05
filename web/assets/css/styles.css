@@ -378,6 +378,34 @@ body {
   min-height: 1.1em;
 }
 
+/* Live password-match validation. Same palette and spacing as the rest of the form:
+   a red border while the two fields disagree, a green one once they match. */
+.field--invalid input {
+  border-color: var(--coral-flame);
+}
+
+.field--invalid input:focus {
+  border-color: var(--coral-flame);
+  box-shadow: 0 0 0 3px rgba(255, 107, 107, 0.22);
+}
+
+.field--valid input {
+  border-color: var(--mint-emerald);
+}
+
+.field--valid input:focus {
+  border-color: var(--mint-emerald);
+  box-shadow: 0 0 0 3px rgba(6, 214, 160, 0.22);
+}
+
+.field__match {
+  color: var(--mint-emerald);
+  font-size: 0.82rem;
+  font-weight: 700;
+  min-height: 1.1em;
+  margin: 0;
+}
+
 .hint {
   color: var(--text-dim);
   font-size: 0.82rem;

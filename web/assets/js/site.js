@@ -123,6 +123,22 @@ let submitButtonNode = null;
 let resetSubmitInFlight = false;
 
 /**
+ * The actions row is rendered as a SIBLING of the <form>, not inside it, so every submit button
+ * carries `form="tm25-auth-form"` to associate itself with the form. Without that attribute a
+ * `type="submit"` button belongs to no form at all and clicking it does literally nothing in a
+ * browser: no submit event, no handler, no request, no error. That is why RESET PASSWORD looked
+ * dead while every automated test still passed - the tests dispatched `submit` on the form itself,
+ * which a browser never did.
+ */
+const FORM_ID = 'tm25-auth-form';
+/** Per-field wrapper nodes and their original class, so validation can recolour the border. */
+const fieldWrappers = new Map();
+/** The green "passwords match" indicator under the two password fields. */
+let matchNode = null;
+/** Why the submit button is disabled, surfaced as a tooltip and to assistive tech. */
+const RESET_BLOCKED_REASON = 'Both passwords must match and meet the requirements first.';
+
+/**
  * PREVIEW MODE (`?demo=<page>`): renders each page with synthetic callback data
  * and makes NO Supabase requests. It exists so the design and copy can be
  * reviewed before the site is configured and deployed. The banner below always
@@ -269,9 +285,13 @@ function buildStatus(view) {
 
 function buildFields(view) {
   fieldNodes.clear();
+  fieldWrappers.clear();
+  matchNode = null;
   if (!view.fields?.length) return null;
 
+  const isReset = view.page === Page.RESET;
   const form = el('form', {
+    id: FORM_ID,
     class: 'form',
     novalidate: true,
     onsubmit: (event) => {
@@ -296,6 +316,12 @@ function buildFields(view) {
     });
     fieldNodes.set(field.id, input);
 
+    // Live validation as the player types: red border + red message when the two passwords
+    // differ, green confirmation when they match, and the button disabled until both are right.
+    if (isReset && field.type === 'password') {
+      input.addEventListener('input', () => validatePasswordMatch());
+    }
+
     const control = el('div', { class: 'field__control' }, [input]);
     if (field.toggle) {
       control.append(
@@ -316,13 +342,21 @@ function buildFields(view) {
       );
     }
 
-    form.append(
-      el('label', { class: `field field--${field.toggle ? 'password' : field.type}`, for: field.id }, [
-        el('span', { class: 'field__label', text: field.label }),
-        control,
-        el('span', { class: 'field__error', id: errorId, role: 'alert' }),
-      ]),
-    );
+    const wrapper = el('label', {
+      class: `field field--${field.toggle ? 'password' : field.type}`,
+      for: field.id,
+    }, [
+      el('span', { class: 'field__label', text: field.label }),
+      control,
+      el('span', { class: 'field__error', id: errorId, role: 'alert' }),
+    ]);
+    fieldWrappers.set(field.id, { node: wrapper, base: wrapper.className });
+    form.append(wrapper);
+  }
+
+  if (isReset) {
+    matchNode = el('p', { class: 'field__match', id: 'password-match', role: 'status', text: '' });
+    form.append(matchNode);
   }
 
   if (view.rateLimit && !view.rateLimit.allowed) {
@@ -358,13 +392,18 @@ function buildActions(view) {
     view.actions.map((entry) => {
       const isSubmit = entry.id === submitId && !entry.disabled;
       const style = entry.style === 'secondary' ? 'ghost' : view.tone === 'success' ? 'success' : 'primary';
+      // On the reset page the button starts disabled and is enabled only once both passwords
+      // match and every password requirement is met (see validatePasswordMatch).
+      const blocked = isSubmit && view.page === Page.RESET && !passwordsAgree();
       const button = el('button', {
         type: isSubmit ? 'submit' : 'button',
+        form: isSubmit ? FORM_ID : null,
         class: `btn btn--${style}`,
         text: entry.label,
-        disabled: Boolean(entry.disabled),
-        title: entry.disabledReason || null,
+        disabled: Boolean(entry.disabled) || blocked,
+        title: entry.disabledReason || (blocked ? RESET_BLOCKED_REASON : null),
         'data-action': entry.id,
+        'aria-disabled': Boolean(entry.disabled) || blocked ? 'true' : 'false',
         onclick: isSubmit ? null : () => void runAction(entry.id, view),
       });
       if (isSubmit) submitButtonNode = button;
@@ -432,6 +471,57 @@ function render(view) {
 
   const firstField = view.fields?.[0] ? fieldNodes.get(view.fields[0].id) : null;
   if (firstField && view.page !== Page.WORKING) firstField.focus({ preventScroll: true });
+}
+
+/** True when both password fields hold the same non-empty, long-enough value. */
+function passwordsAgree() {
+  const password = fieldNodes.get('password')?.value || '';
+  const confirm = fieldNodes.get('confirmPassword')?.value || '';
+  return validateNewPassword(password, confirm, SITE_CONFIG.minPasswordLength || 6).valid;
+}
+
+/** Adds/removes the red and green border classes without touching the field's base styling. */
+function markFieldState(id, state) {
+  const entry = fieldWrappers.get(id);
+  if (!entry) return;
+  entry.node.className =
+    state === 'valid' ? `${entry.base} field--valid` : state === 'invalid' ? `${entry.base} field--invalid` : entry.base;
+}
+
+/**
+ * Live password-match validation, run on every keystroke and once more on submit.
+ *
+ * Deliberately quiet about a field the player has not typed in yet, so an untouched form does not
+ * shout two errors. The password itself is never logged, echoed into a URL or sent anywhere except
+ * the single PUT /auth/v1/user request.
+ */
+function validatePasswordMatch() {
+  const password = fieldNodes.get('password')?.value || '';
+  const confirm = fieldNodes.get('confirmPassword')?.value || '';
+  const result = validateNewPassword(password, confirm, SITE_CONFIG.minPasswordLength || 6);
+
+  setFieldError('password', password ? result.passwordError : '');
+  setFieldError('confirmPassword', confirm ? result.confirmError : '');
+  // Green only once the WHOLE form is valid: a pair that matches but is too short must not look
+  // accepted. The offending field turns red on its own.
+  markFieldState('password', password ? (result.valid ? 'valid' : result.passwordError ? 'invalid' : '') : '');
+  markFieldState(
+    'confirmPassword',
+    confirm ? (result.valid ? 'valid' : result.confirmError ? 'invalid' : '') : '',
+  );
+
+  if (matchNode) {
+    matchNode.textContent = result.valid ? 'Passwords match' : '';
+  }
+  if (submitButtonNode && !resetSubmitInFlight) {
+    const blocked = !result.valid;
+    submitButtonNode.disabled = blocked;
+    submitButtonNode.setAttribute('aria-disabled', blocked ? 'true' : 'false');
+    // `attributes` is read-only in a real browser, so go through the DOM API.
+    if (blocked) submitButtonNode.setAttribute('title', RESET_BLOCKED_REASON);
+    else if (submitButtonNode.removeAttribute) submitButtonNode.removeAttribute('title');
+  }
+  return result;
 }
 
 function setFieldError(id, message) {
@@ -678,10 +768,11 @@ async function submitReset(view) {
   setFieldError('password', '');
   setFieldError('confirmPassword', '');
 
-  const validation = validateNewPassword(password, confirmPassword, SITE_CONFIG.minPasswordLength || 6);
+  // Validated again on click, as required: a mismatched pair never reaches Supabase.
+  const validation = validatePasswordMatch();
   if (!validation.valid) {
-    setFieldError('password', validation.passwordError);
-    setFieldError('confirmPassword', validation.confirmError);
+    setFieldError('password', validation.passwordError || (password ? '' : 'Enter a new password.'));
+    setFieldError('confirmPassword', validation.confirmError || (confirmPassword ? '' : 'Please confirm your new password.'));
     (validation.passwordError ? passwordNode : confirmNode)?.focus();
     return;
   }
@@ -695,9 +786,11 @@ async function submitReset(view) {
   resetSubmitInFlight = true;
   if (submitButtonNode) {
     submitButtonNode.disabled = true;
-    submitButtonNode.textContent = 'SAVING YOUR NEW PASSWORD…';
+    submitButtonNode.textContent = 'RESETTING PASSWORD...';
   }
-  busy('CHANGING YOUR PASSWORD', 'Saving your new password with Supabase…');
+  // The form stays on screen while the request runs (only the button changes), so a slow network
+  // cannot look like a dead button and a second tap cannot start a second request.
+  viewEl.setAttribute('aria-busy', 'true');
   try {
     // The recovery session is only discarded AFTER the server confirmed the change.
     await client.updatePassword(session.accessToken, password);
@@ -715,6 +808,7 @@ async function submitReset(view) {
     render(planAfterPasswordUpdate({ failure: { ...failure, session } }));
   } finally {
     resetSubmitInFlight = false;
+    viewEl.setAttribute('aria-busy', 'false');
   }
 }
 

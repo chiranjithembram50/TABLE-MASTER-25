@@ -88,11 +88,24 @@ describe('(C) password reset page renders', () => {
     assert.equal(buttonLabels(page).filter((label) => label === 'SHOW').length, 2);
   });
 
-  test('the reset button submits the form', () => {
+  test('the reset button is a submit button that is actually bound to the form', () => {
     const submit = buttonByLabel(page, 'RESET PASSWORD');
     assert.ok(submit, 'a RESET PASSWORD button is required');
     assert.equal(submit.type, 'submit');
-    assert.equal(submit.disabled, false);
+    // ROOT-CAUSE GUARD. The actions row is rendered as a SIBLING of the <form>, so the button has
+    // to carry form="tm25-auth-form" to belong to it. Without that attribute a real browser click
+    // fires no submit event at all: the button looked alive and did nothing, which is exactly the
+    // reported "RESET PASSWORD does nothing" bug. Asserting the association keeps it fixed.
+    assert.equal(submit.form, 'tm25-auth-form');
+    assert.equal(submit.associatedForm, true, 'the button must resolve to a real <form>');
+    assert.deepEqual(page.dump.forms, [{ id: 'tm25-auth-form', submitListeners: 1 }]);
+  });
+
+  test('the reset button is disabled until both passwords match', () => {
+    const submit = buttonByLabel(page, 'RESET PASSWORD');
+    assert.equal(submit.disabled, true, 'an untouched form must not be submittable');
+    assert.equal(submit.ariaDisabled, 'true');
+    assert.match(submit.title, /must match/i, 'the reason is surfaced, not a silently dead button');
   });
 
   test('labels both fields exactly as required', () => {
