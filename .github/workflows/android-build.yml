@@ -46,7 +46,13 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: ./gradlew testDebugUnitTest --stacktrace --console=plain
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest --stacktrace --console=plain 2>&1 | tee gradle-unit-tests.log
+
+      - name: Surface compile / test failures as annotations
+        if: always()
+        run: python3 .github/scripts/report_failures.py gradle-unit-tests.log
 
       - name: Print Unit & Load Test Metrics
         run: |
@@ -56,7 +62,9 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: ./gradlew assembleDebug --stacktrace --console=plain
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --stacktrace --console=plain 2>&1 | tee gradle-assemble-debug.log
 
       - name: Verify Supabase config is baked into the APK build (BuildConfig)
         run: |
@@ -123,7 +131,8 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
           export KEYSTORE_PATH="$(pwd)/release-keystore.jks"
-          ./gradlew assembleRelease --stacktrace --console=plain
+          set -o pipefail
+          ./gradlew assembleRelease --stacktrace --console=plain 2>&1 | tee gradle-assemble-release.log
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
           APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner"
           "$APKSIGNER" verify --verbose "$RELEASE_APK"
@@ -139,6 +148,10 @@ jobs:
           path: release-output/app-release.apk
           if-no-files-found: ignore
           retention-days: 30
+
+      - name: Surface any remaining compile failures as annotations
+        if: always()
+        run: python3 .github/scripts/report_failures.py gradle-unit-tests.log gradle-assemble-debug.log gradle-assemble-release.log
 
       - name: Publish Build Summary
         if: always()
