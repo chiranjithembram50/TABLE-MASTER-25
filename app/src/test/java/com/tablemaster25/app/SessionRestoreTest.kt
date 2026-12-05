@@ -146,9 +146,9 @@ class SessionRestoreTest {
     fun normalUserPathHasNoApiToChangeTheBackendEndpoint() {
         // The only endpoint-changing API requires an explicit admin override store write;
         // nothing in the player-facing settings can reach it. Sanity-check the defaults.
-        assertFalse(client.usesAdminBackendOverride())
+        assertFalse(client.usesAdminBackendOverride)
         client.clearAdminBackendOverride()
         assertFalse(client.hasStoredAdminBackendOverride())
-        assertFalse(client.usesAdminBackendOverride())
+        assertFalse(client.usesAdminBackendOverride)
     }
 }

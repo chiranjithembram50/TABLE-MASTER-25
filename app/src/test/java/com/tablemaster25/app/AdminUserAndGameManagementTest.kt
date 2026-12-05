@@ -145,7 +145,7 @@ class AdminUserAndGameManagementTest {
     fun endpointIsFixedUnlessAnAdminOverrideWasStored() {
         // Without an override the client falls back to the build-time configuration only.
         client.clearAdminBackendOverride()
-        assertFalse(client.usesAdminBackendOverride())
+        assertFalse(client.usesAdminBackendOverride)
         assertFalse(client.hasStoredAdminBackendOverride())
         assertEquals(com.tablemaster25.app.BuildConfig.SUPABASE_URL.trim().trimEnd('/'), client.activeUrl)
     }
