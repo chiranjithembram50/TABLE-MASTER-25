@@ -47,6 +47,10 @@ See [supabase/SETUP.md](supabase/SETUP.md) and run the SQL migrations in order:
 3. `supabase/migrations/003_seed_data.sql`
 4. `supabase/migrations/004_scalability_optimization.sql`
 5. `supabase/migrations/005_admin_monitoring.sql` (admin role, backend-verified admin check, dashboard metrics RPC, telemetry)
+6. `supabase/migrations/006_fix_room_code_gen_random_bytes.sql` (room codes call `extensions.gen_random_bytes` — fixes **Create & Share Room** failing with `function gen_random_bytes(integer) does not exist`)
+7. `supabase/migrations/007_grant_reads_for_private_room_flow.sql` (`SELECT` on `multiplayer_players` + `user_profiles` for signed-in players, so the room lobby loads)
+
+Then verify the private-room flow with `supabase/tests/private_room_flow.sql` in the SQL Editor — every row should report `PASS`. See [supabase/SETUP.md](supabase/SETUP.md) §2c and §4.
 
 ### GitHub Secrets
 Configure these in **GitHub Repository → Settings → Secrets and variables → Actions**:
