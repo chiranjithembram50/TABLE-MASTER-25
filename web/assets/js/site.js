@@ -367,7 +367,7 @@ function render(view) {
     children.push(
       el('p', {
         class: 'hint',
-        text: 'If the app does not open automatically, launch TABLE MASTER 25 yourself and open Profile → Account & Sync.',
+        text: 'If the app does not open automatically, launch TABLE MASTER 25 yourself and open Profile & Settings → Cloud Account & Sync.',
       }),
     );
   }
@@ -446,7 +446,7 @@ async function runAction(id, view) {
         tone: 'info',
         heading: 'RETURN TO SIGN IN',
         message:
-          'Open TABLE MASTER 25, go to Profile → Account & Sync, and tap Sign In with your email and password.',
+          'Open TABLE MASTER 25, go to Profile & Settings → Cloud Account & Sync, and tap Sign In with your email and password.',
         detail: 'Your XP, coins, achievements and progress on this device are never affected by signing in.',
         actions: [{ id: ActionId.OPEN_APP, label: 'OPEN TABLE MASTER 25', style: 'primary' }],
         fields: [],

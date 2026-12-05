@@ -214,7 +214,7 @@ class AuthSignUpFlowTest {
 
         assertTrue(result.isFailure)
         val friendly = AuthErrorMapper.friendly(result.exceptionOrNull()?.message)
-        assertEquals("This email is already registered. Use Sign In instead, or tap Forgot Password.", friendly)
+        assertEquals("This email is already registered. Use Sign In instead, or tap Reset Password.", friendly)
         assertFalse(client.isSignedIn())
     }
 

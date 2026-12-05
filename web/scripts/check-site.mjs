@@ -131,8 +131,10 @@ check('email templates use only supported Supabase variables', () => {
   const templates = files.filter((entry) => entry.rel.includes('email-templates') && entry.rel.endsWith('.html'));
   assert(templates.length >= 3, `expected at least 3 email templates, found ${templates.length}`);
   for (const entry of templates) {
+    // Documentation comments may name any variable; only what actually renders matters.
+    const rendered = entry.text.replace(/<!--[\s\S]*?-->/g, '');
     const used = new Set();
-    for (const match of entry.text.matchAll(/{{\s*\.([A-Za-z0-9_]+)\s*}}/g)) used.add(match[1]);
+    for (const match of rendered.matchAll(/{{\s*\.([A-Za-z0-9_]+)\s*}}/g)) used.add(match[1]);
     assert(used.size > 0, `${entry.rel} uses no Supabase variables at all`);
     for (const name of used) {
       assert(supported.has(name), `${entry.rel} uses unsupported variable {{ .${name} }}`);
@@ -140,7 +142,7 @@ check('email templates use only supported Supabase variables', () => {
     assert(used.has('ConfirmationURL'), `${entry.rel} must use {{ .ConfirmationURL }} for its button`);
     // SiteURL is the Supabase external URL: it must never appear in player-visible text.
     assert(!used.has('SiteURL'), `${entry.rel} exposes {{ .SiteURL }} (the Supabase project URL) to players`);
-    assert(!/supabase\.co/i.test(entry.text.replace(/<!--[\s\S]*?-->/g, '')), `${entry.rel} mentions supabase.co in visible HTML`);
+    assert(!/supabase\.co/i.test(rendered), `${entry.rel} mentions supabase.co in visible HTML`);
   }
 });
 

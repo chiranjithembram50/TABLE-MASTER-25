@@ -126,6 +126,21 @@ jobs:
             }
             echo "  ✓ /$page -> HTTP $STATUS, branded"
           done
+          for email in "email-preview" "email-preview/confirm-email" "email-preview/reset-password" "email-preview/change-email"; do
+            STATUS=$(curl -s -o /tmp/email.html -w "%{http_code}" "http://127.0.0.1:4319/$email")
+            if [ "$STATUS" != "200" ]; then
+              echo "::error::Email preview /$email returned HTTP $STATUS"
+              kill "$SERVER_PID" 2>/dev/null || true
+              exit 1
+            fi
+            grep -q "TABLE MASTER 25" /tmp/email.html || {
+              echo "::error::Email preview /$email is missing the TABLE MASTER 25 branding"
+              kill "$SERVER_PID" 2>/dev/null || true
+              exit 1
+            }
+            echo "  ✓ /$email -> HTTP $STATUS, branded"
+          done
+          echo "::notice::EMAIL TEMPLATES all three rendered previews served HTTP 200 with TABLE MASTER 25 branding"
           for asset in assets/css/styles.css assets/js/site.js assets/js/auth-core.js assets/js/auth-flow.js assets/js/supabase-auth.js config.js assets/img/logo.svg; do
             STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:4319/$asset")
             if [ "$STATUS" != "200" ]; then

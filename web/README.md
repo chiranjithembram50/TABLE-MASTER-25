@@ -169,7 +169,8 @@ this repository, this website, GitHub Actions secrets, or the APK.
 ## 5. Custom email templates
 
 Supabase → **Authentication → Email Templates**. Replace the body of each template
-with the matching file and set the subject line:
+with the matching file and set the subject line. Each file is a **complete HTML
+document** — paste all of it, from `<!doctype html>` to `</html>`:
 
 | Dashboard template | File | Subject line |
 | --- | --- | --- |
@@ -179,12 +180,27 @@ with the matching file and set the subject line:
 | *Invite user* (optional) | reuse `confirm-email.html` | `You are invited to TABLE MASTER 25` |
 | *Magic link* (optional, unused by the app) | — | `Sign in to TABLE MASTER 25` |
 
+Full paste-in guide, variable reference, design rationale and troubleshooting:
+[`web/email-templates/README.md`](email-templates/README.md).
+
+See them rendered before you paste them:
+
+```bash
+cd web && npm run serve   # then open /email-preview
+```
+
+The preview substitutes sample values and disables the button, so nothing is sent.
+
 Rules that were verified against the Supabase Auth source before writing them:
 
 * Only real, supported variables are used: `{{ .ConfirmationURL }}`, `{{ .Email }}`,
   `{{ .NewEmail }}`. (Available but deliberately unused: `.SiteURL` — it is the
   Supabase project URL and must not be shown to players — plus `.Token`,
   `.TokenHash`, `.RedirectTo`, `.SendingTo`, `.Data`.)
+* The emails are the reason the flow is branded: `{{ .ConfirmationURL }}` points at
+  Supabase's `/auth/v1/verify`, which never renders a page — it validates the
+  single-use token and 303-redirects to `redirect_to` (or Site URL), i.e. to this
+  website. `web/tests/email-templates.test.mjs` simulates that whole chain.
 * The button **must** use `{{ .ConfirmationURL }}`. Do not hand-build a URL from
   `.RedirectTo`: Supabase renders templates with `html/template` and generates the
   correct, single-use verification link itself.
@@ -266,11 +282,18 @@ which is why §4.1 matters most.
 
 ```bash
 cd web
-npm test      # 100+ unit tests: redirect parsing, error mapping, rate limiting,
-              # one-time-use guard, endpoint/body/header contracts, page planning
+npm test      # 222 unit tests: redirect parsing, error mapping, rate limiting,
+              # one-time-use guard, endpoint/body/header contracts, page planning,
+              # email-template variables/branding/mobile layout/GoTrue redirect chain,
+              # and app-vs-email copy consistency
 npm run check # static security gate (secrets, template variables, asset paths)
 npm run serve # http://localhost:4173 — prints a preview URL for every page
 ```
+
+The preview server also renders the three email templates at `/email-preview`
+(one page listing them, one page each), substituting sample values and disabling
+the call-to-action button so nothing can be clicked. It is the quickest way to
+review the branding before pasting them into the Supabase dashboard.
 
 Preview mode (`?demo=pending|success|error|reset|reset-done|app|unconfigured`)
 renders each page with sample data, is clearly banner-labelled, and makes **no**
@@ -294,7 +317,9 @@ web/
 ├── assets/js/supabase-auth.js     the Supabase Auth REST client (fetch only)
 ├── assets/js/site.js              DOM controller
 ├── email-templates/               3 paste-ready Supabase email templates
+│   └── README.md                  paste-in guide: slot, subject, variables, fixes
 ├── scripts/check-site.mjs         static security gate (CI)
+├── scripts/email-preview.mjs      renders the templates with sample values
 ├── scripts/serve.mjs              zero-dependency preview server
 ├── scripts/write-config.mjs       CI-friendly config generator
 └── tests/                         node --test unit + integrity tests

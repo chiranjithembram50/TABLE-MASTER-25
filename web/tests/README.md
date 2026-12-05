@@ -34,11 +34,11 @@ throwaway email addresses.
 
 | # | Step | Expected result |
 | --- | --- | --- |
-| 1 | App → Profile → Account & Sync → **CREATE YOUR ACCOUNT** with a fresh email | "Account created successfully. Please verify your email before signing in." + verification-pending panel. The account is **not** shown as signed in. |
+| 1 | App → Profile & Settings → Cloud Account & Sync → **CREATE YOUR ACCOUNT** with a fresh email | "Account created successfully. Please verify your email before signing in." + verification-pending panel. The account is **not** shown as signed in. |
 | 2 | Open the inbox | Email subject: *Confirm your TABLE MASTER 25 email address*. TABLE MASTER 25 branding, no Supabase URL in the visible text, one **VERIFY MY EMAIL** button. |
 | 3 | Tap the button on a phone | The branded page opens; no Supabase-branded page appears at any point. |
 | 4 | Wait for the result | Page **(A)**: green check, **EMAIL VERIFIED SUCCESSFULLY**, the required message, **OPEN TABLE MASTER 25**. The address bar shows no `access_token`/`refresh_token`. |
-| 5 | Tap **OPEN TABLE MASTER 25** | The app opens on Profile → Account & Sync and reports that the email is verified. |
+| 5 | Tap **OPEN TABLE MASTER 25** | The app opens on Profile & Settings → Cloud Account & Sync and reports that the email is verified. |
 | 6 | **Sign In** with the same email + password | "Signed in as … Cloud sync is now active." |
 | 7 | Kill and reopen the app | Still signed in (session restored / silently refreshed). |
 | 8 | Tap the same email link again | Page **(B)**: "THIS LINK HAS ALREADY BEEN USED" + a **REQUEST A NEW VERIFICATION EMAIL** button. |
@@ -50,7 +50,7 @@ throwaway email addresses.
 
 | # | Step | Expected result |
 | --- | --- | --- |
-| 1 | App → Account & Sync → **Reset Password** with the verified email | "Password reset link sent to …" |
+| 1 | App → Profile & Settings → Cloud Account & Sync → **Reset Password** with the verified email | "Password reset link sent to …" |
 | 2 | Open the inbox | Subject: *Reset your TABLE MASTER 25 password*, one **RESET MY PASSWORD** button. |
 | 3 | Tap the button | Page **(C)**: **RESET YOUR PASSWORD**, New Password + Confirm New Password, both with SHOW/HIDE toggles. |
 | 4 | Type mismatching passwords → **RESET PASSWORD** | Inline "Passwords do not match." No request is sent. |

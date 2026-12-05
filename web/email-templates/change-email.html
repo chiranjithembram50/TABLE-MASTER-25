@@ -1,71 +1,157 @@
+<!doctype html>
 <!--
-  TABLE MASTER 25 — "Confirm email change" email
+  ══════════════════════════════════════════════════════════════════════════
+  TABLE MASTER 25 — CONFIRM EMAIL CHANGE email
+  ──────────────────────────────────────────────────────────────────────────
   Supabase Dashboard → Authentication → Email Templates → "Confirm email change"
-  Subject line to paste:  Confirm your new TABLE MASTER 25 email address
+    • Subject : Confirm your new TABLE MASTER 25 email address
+    • Body    : paste this ENTIRE file (it is a complete HTML document)
 
-  ONLY real Supabase-supported variables for this template are used:
-    {{ .ConfirmationURL }}  the one-tap confirmation link Supabase generates
-    {{ .Email }}            the current address on the account
-    {{ .NewEmail }}         the address the player wants to switch to
-  (Supabase also provides .SendingTo, .Token, .TokenHash, .SiteURL and .Data for
-  this template; .SiteURL is intentionally not shown to players.)
+  Supabase (GoTrue) variables used — all real, none invented. For THIS template
+  Supabase provides: .ConfirmationURL, .Email (current address), .NewEmail
+  (requested address), .SendingTo, .Token, .TokenHash, .SiteURL, .RedirectTo,
+  .Data. Only the first three are used here; {{ .SiteURL }} is the Supabase
+  project URL and must never be shown to players.
 
-  Note: email change is only reachable if the player changes their address.
-  If "Secure email change" is enabled, Supabase sends this email to BOTH the old
-  and the new address and both links must be confirmed.
+  Where the button goes:
+    {{ .ConfirmationURL }} = <project>/auth/v1/verify?token=<hash>&type=email_change
+                             &redirect_to=<your website>
+    Supabase confirms the change and 303-redirects to YOUR website.
+    If "Secure email change" is enabled, Supabase sends this email to BOTH the old
+    and the new address and both links must be confirmed — the copy below says so.
+
+  Design notes: no external images, no scripts, no web fonts, table layout with
+  inline styles, 100% width + 560px card, light colour-scheme pinned.
+  If you change Authentication → OTP expiry, update the "24 hours" sentence.
+  ══════════════════════════════════════════════════════════════════════════
 -->
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#0B1026;padding:24px 12px;">
-  <tr>
-    <td align="center">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background-color:#FFFFFF;border-radius:18px;overflow:hidden;font-family:'Trebuchet MS','Segoe UI',Helvetica,Arial,sans-serif;">
-        <tr>
-          <td style="background-color:#151E3F;padding:26px 28px;">
-            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-              <tr>
-                <td style="background-color:#06D6A0;color:#00211A;font-weight:bold;font-size:15px;border-radius:8px;padding:6px 9px;letter-spacing:1px;">TM25</td>
-                <td style="padding-left:12px;color:#F3F6FF;font-size:19px;font-weight:bold;letter-spacing:2px;">TABLE MASTER 25</td>
-              </tr>
-            </table>
-            <p style="margin:14px 0 0;color:#B9C4E8;font-size:13px;letter-spacing:1px;text-transform:uppercase;">Email address change</p>
-          </td>
-        </tr>
-        <tr>
-          <td style="padding:28px;">
-            <h1 style="margin:0 0 14px;color:#101935;font-size:22px;line-height:1.3;">Confirm your new email address</h1>
-            <p style="margin:0 0 14px;color:#3A4670;font-size:15px;line-height:1.6;">
-              A request was made to change the email on your TABLE MASTER 25 account
-              from <strong style="color:#101935;">{{ .Email }}</strong> to
-              <strong style="color:#101935;">{{ .NewEmail }}</strong>.
-            </p>
-            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:22px 0;">
-              <tr>
-                <td align="center">
-                  <a href="{{ .ConfirmationURL }}" target="_blank" rel="noopener"
-                     style="display:inline-block;background-color:#4361EE;color:#FFFFFF;text-decoration:none;font-weight:bold;font-size:16px;letter-spacing:1px;padding:15px 34px;border-radius:999px;">
-                    CONFIRM NEW EMAIL
-                  </a>
-                </td>
-              </tr>
-            </table>
-            <p style="margin:0 0 10px;color:#3A4670;font-size:14px;line-height:1.6;">
-              This button works once and is valid for 24 hours after this email was sent.
-              Your sign-in password, XP, coins, achievements and progress stay exactly as they are.
-            </p>
-            <p style="margin:0;color:#D90429;font-size:13px;line-height:1.6;">
-              Did not request this change? Do not tap the button, and sign in to the app to check your account security.
-            </p>
-          </td>
-        </tr>
-        <tr>
-          <td style="background-color:#F3F6FF;padding:20px 28px;border-top:1px solid #E1E7FA;">
-            <p style="margin:0;color:#6A769C;font-size:12px;line-height:1.6;">
-              TABLE MASTER 25 &middot; Multiplication training for champions.<br />
-              We will never ask you for your password, a verification code, or any secret key by email.
-            </p>
-          </td>
-        </tr>
-      </table>
-      <p style="margin:16px 0 0;color:#7C88B4;font-size:11px;">&copy; 2025 TABLE MASTER 25</p>
-    </td>
-  </tr>
-</table>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="color-scheme" content="light" />
+    <meta name="supported-color-schemes" content="light" />
+    <meta name="x-apple-disable-message-reformatting" />
+    <title>Confirm your new TABLE MASTER 25 email address</title>
+    <style>
+      body, table, td, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+      table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; border-collapse: collapse; }
+      body { margin: 0 !important; padding: 0 !important; width: 100% !important; }
+      @media screen and (max-width: 600px) {
+        .card { width: 100% !important; }
+        .pad { padding: 22px 18px !important; }
+        .h1 { font-size: 20px !important; }
+        .btn { display: block !important; width: 100% !important; }
+      }
+    </style>
+  </head>
+  <body style="margin:0;padding:0;background-color:#0B1026;">
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;mso-hide:all;">
+      Confirm the new email address on your TABLE MASTER 25 account.
+    </div>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#0B1026" style="background-color:#0B1026;padding:24px 12px;">
+      <tr>
+        <td align="center" valign="top">
+          <table role="presentation" class="card" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:560px;background-color:#FFFFFF;border-radius:18px;font-family:'Trebuchet MS','Segoe UI',Helvetica,Arial,sans-serif;">
+
+            <!-- ── Brand header: mini MATHY mascot tile + wordmark ── -->
+            <tr>
+              <td class="pad" bgcolor="#151E3F" style="background-color:#151E3F;padding:24px 28px;">
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td valign="middle" style="padding:0 14px 0 0;">
+                      <table role="presentation" width="44" height="44" cellpadding="0" cellspacing="0" border="0" bgcolor="#263B80" style="width:44px;height:44px;background-color:#263B80;border-radius:12px;">
+                        <tr>
+                          <td align="center" valign="middle" style="padding:0;">
+                            <table role="presentation" width="28" cellpadding="0" cellspacing="0" border="0" style="width:28px;">
+                              <tr><td height="7" bgcolor="#4CC9F0" style="height:7px;line-height:7px;font-size:0;background-color:#4CC9F0;border-radius:6px 6px 0 0;">&nbsp;</td></tr>
+                              <tr>
+                                <td height="12" bgcolor="#0D132B" style="height:12px;line-height:12px;font-size:0;background-color:#0D132B;padding:0;">
+                                  <table role="presentation" width="28" cellpadding="0" cellspacing="0" border="0" style="width:28px;">
+                                    <tr>
+                                      <td width="5" style="width:5px;font-size:0;line-height:12px;">&nbsp;</td>
+                                      <td width="5" height="5" bgcolor="#06D6A0" style="width:5px;height:5px;background-color:#06D6A0;border-radius:3px;font-size:0;line-height:5px;">&nbsp;</td>
+                                      <td width="8" style="width:8px;font-size:0;line-height:12px;">&nbsp;</td>
+                                      <td width="5" height="5" bgcolor="#06D6A0" style="width:5px;height:5px;background-color:#06D6A0;border-radius:3px;font-size:0;line-height:5px;">&nbsp;</td>
+                                      <td width="5" style="width:5px;font-size:0;line-height:12px;">&nbsp;</td>
+                                    </tr>
+                                  </table>
+                                </td>
+                              </tr>
+                              <tr><td height="9" bgcolor="#4CC9F0" style="height:9px;line-height:9px;font-size:0;background-color:#4CC9F0;border-radius:0 0 6px 6px;">
+                                <table role="presentation" width="28" cellpadding="0" cellspacing="0" border="0" style="width:28px;"><tr>
+                                  <td width="9" style="width:9px;font-size:0;">&nbsp;</td>
+                                  <td width="10" height="3" bgcolor="#FFD166" style="width:10px;height:3px;background-color:#FFD166;border-radius:2px;font-size:0;line-height:3px;">&nbsp;</td>
+                                  <td width="9" style="width:9px;font-size:0;">&nbsp;</td>
+                                </tr></table>
+                              </td></tr>
+                            </table>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                    <td valign="middle" style="padding:0;">
+                      <div style="color:#F3F6FF;font-size:19px;font-weight:bold;letter-spacing:2px;line-height:1.2;">TABLE MASTER 25</div>
+                      <div style="color:#06D6A0;font-size:11px;font-weight:bold;letter-spacing:2px;text-transform:uppercase;padding-top:5px;">Email address change</div>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <!-- ── Body ── -->
+            <tr>
+              <td class="pad" style="padding:30px 28px 24px;">
+                <h1 class="h1" style="margin:0 0 14px;color:#101935;font-size:22px;line-height:1.3;font-weight:bold;">Confirm your new email address</h1>
+                <p style="margin:0 0 14px;color:#3A4670;font-size:15px;line-height:1.65;">
+                  A request was made to change the email on your TABLE MASTER 25 account
+                  from <strong style="color:#101935;">{{ .Email }}</strong> to
+                  <strong style="color:#101935;">{{ .NewEmail }}</strong>.
+                </p>
+
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:24px 0 20px;">
+                  <tr>
+                    <td align="center">
+                      <a class="btn" href="{{ .ConfirmationURL }}" target="_blank" rel="noopener"
+                         style="display:inline-block;background-color:#4361EE;color:#FFFFFF;text-decoration:none;font-weight:bold;font-size:16px;letter-spacing:1px;padding:16px 38px;border-radius:999px;mso-padding-alt:0;text-align:center;">
+                        CONFIRM NEW EMAIL
+                      </a>
+                    </td>
+                  </tr>
+                </table>
+
+                <p style="margin:0 0 12px;color:#3A4670;font-size:14px;line-height:1.6;">
+                  This button works once and is valid for 24 hours after this email was sent.
+                  Your password, XP, coins, achievements and progress stay exactly as they are.
+                </p>
+                <p style="margin:0 0 12px;color:#6A769C;font-size:13px;line-height:1.6;">
+                  If secure email change is enabled for your account, both the old and the new
+                  address receive an email and both buttons must be tapped to finish.
+                </p>
+                <p style="margin:0;color:#D90429;font-size:13px;line-height:1.6;">
+                  Did not request this change? Do not tap the button. Sign in to the app and check
+                  your account security straight away.
+                </p>
+              </td>
+            </tr>
+
+            <!-- ── Footer ── -->
+            <tr>
+              <td bgcolor="#F3F6FF" style="background-color:#F3F6FF;padding:20px 28px;border-top:1px solid #E1E7FA;border-radius:0 0 18px 18px;">
+                <p style="margin:0;color:#6A769C;font-size:12px;line-height:1.65;">
+                  <strong style="color:#3A4670;">TABLE MASTER 25</strong> &middot; multiplication training for champions.<br />
+                  This email was sent to {{ .Email }} about a change to {{ .NewEmail }}.
+                  We never ask for your password, a verification code, or any secret key by email.
+                </p>
+              </td>
+            </tr>
+          </table>
+
+          <p style="margin:16px 0 0;color:#7C88B4;font-size:11px;line-height:1.5;">&copy; 2025 TABLE MASTER 25</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

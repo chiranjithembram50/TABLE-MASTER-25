@@ -134,7 +134,7 @@ object AuthErrorMapper {
             lower.contains("weak_password") ->
                 "Password must be at least ${AuthValidator.MIN_PASSWORD_LENGTH} characters long."
             lower.contains("already registered") || lower.contains("already been registered") ->
-                "This email is already registered. Use Sign In instead, or tap Forgot Password."
+                "This email is already registered. Use Sign In instead, or tap Reset Password."
             lower.contains("password should be at least") || lower.contains("password is too weak") ->
                 "Password must be at least ${AuthValidator.MIN_PASSWORD_LENGTH} characters long."
             lower.contains("unable to validate email") || lower.contains("invalid format") ||

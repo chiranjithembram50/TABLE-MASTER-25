@@ -81,8 +81,11 @@ secrets) and lives in [`web/`](web/README.md).
 2. Deploy `web/` to any free static **HTTPS** host (Cloudflare Pages, Netlify, GitHub Pages).
 3. Supabase → **Authentication → URL Configuration**: *Site URL* = the deployed origin,
    *Redirect URLs* = the deployed origin **and** `tablemaster25://auth-callback`.
-4. Supabase → **Authentication → Email Templates**: paste `web/email-templates/*.html`
-   (Confirm signup, Reset password, Confirm email change) with the documented subject lines.
+4. Supabase → **Authentication → Email Templates**: paste each of the three complete
+   HTML documents in [`web/email-templates/`](web/email-templates/README.md) into its slot —
+   `confirm-email.html` → *Confirm signup*, `reset-password.html` → *Reset password*,
+   `change-email.html` → *Confirm email change* — with the subject lines listed there.
+   Review them first with `cd web && npm run serve` → `/email-preview`.
 5. Supabase → **Authentication → Providers → Email**: keep **Confirm email** ON; add real SMTP
    for production delivery (the built-in mailer is rate-limited).
 
@@ -96,7 +99,7 @@ emails then use the Supabase Site URL — and cloud accounts remain optional for
 
 - **`.github/workflows/android-build.yml`**: Runs unit tests (`testDebugUnitTest`), builds & validates `app-debug.apk` on every push/PR to `main` and `develop`, and also builds a signed release APK if signing secrets exist.
 - **`.github/workflows/android-release.yml`**: Dedicated signed release APK workflow triggered by version tags (`v*.*.*`) or manual dispatch.
-- **`.github/workflows/web-tests.yml`**: Static security gate (no secrets, only supported email-template variables, relative asset paths), 157 `node --test` website tests, and a preview-server smoke test of every page.
+- **`.github/workflows/web-tests.yml`**: Static security gate (no secrets, only supported email-template variables, no project URL in emails, relative asset paths), 222 `node --test` website tests, and a preview-server smoke test of every page plus the three rendered email templates.
 - **Troubleshooting**:
   - *App shows "Backend offline"*: Add `SUPABASE_URL` & `SUPABASE_ANON_KEY` in GitHub Secrets and re-run the build. Players are never asked for these values; an administrator can still apply a temporary override in **Admin Portal → Admin Settings** (backend-verified admin role required).
   - *Verification or reset email opens an error page*: check **Site URL** / **Redirect URLs** (§Account Verification Website) — Supabase only redirects to allowlisted origins and otherwise falls back to Site URL.
