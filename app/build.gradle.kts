@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -113,7 +114,7 @@ val supabaseAnonKeyForCheck = configValue("SUPABASE_ANON_KEY").trim()
 
 fun jwtPayload(jwt: String): String? = runCatching {
     val segment = jwt.split(".").getOrNull(1) ?: return@runCatching null
-    String(java.util.Base64.getUrlDecoder().decode(segment), Charsets.UTF_8)
+    String(Base64.getUrlDecoder().decode(segment), Charsets.UTF_8)
 }.getOrNull()
 
 val supabaseConfigProblems = buildList {
