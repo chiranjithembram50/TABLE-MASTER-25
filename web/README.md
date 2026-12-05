@@ -345,7 +345,7 @@ which is why §4.1 matters most.
 
 ```bash
 cd web
-npm test      # 222 unit tests: redirect parsing, error mapping, rate limiting,
+npm test      # 258 unit tests: redirect parsing, error mapping, rate limiting,
               # one-time-use guard, endpoint/body/header contracts, page planning,
               # email-template variables/branding/mobile layout/GoTrue redirect chain,
               # and app-vs-email copy consistency

@@ -160,6 +160,66 @@ describe('error mapping onto branded copy', () => {
     );
   });
 
+  test('the live project answers an invalid token with HTTP 403 + otp_expired, mapped the same way', async () => {
+    // Observed against the real project (rezwxgyjnpwvcpredsfj): GoTrue's
+    // internal/api/verify.go returns NewForbiddenError(ErrorCodeOTPExpired,
+    // "Email link is invalid or has expired") — HTTP 403, not 400. Mapping keys off
+    // error_code, so the player still gets the branded expiry page and a resend action.
+    const { client } = harness({
+      responses: [
+        {
+          status: 403,
+          json: {
+            error_code: 'otp_expired',
+            error_description: 'Email link is invalid or has expired',
+            message: 'Email link is invalid or has expired',
+          },
+        },
+      ],
+    });
+    await assert.rejects(
+      () => client.verifyTokenHash({ type: 'signup', tokenHash: '0'.repeat(56) }),
+      (error) => {
+        assert.equal(error.code, 'otp_expired');
+        assert.equal(error.status, 403);
+        assert.equal(error.title, 'This link has expired');
+        assert.equal(error.action, 'resend_verification');
+        assert.equal(error.retryable, false);
+        assert.equal(error.detail, 'Email link is invalid or has expired');
+        return true;
+      },
+    );
+  });
+
+  test('a 403 without an error_code still gets branded copy, never a blank screen', async () => {
+    const { client } = harness({ responses: [{ status: 403, json: { message: 'Forbidden' } }] });
+    await assert.rejects(
+      () => client.verifyTokenHash({ type: 'signup', tokenHash: '0'.repeat(56) }),
+      (error) => {
+        assert.equal(error.status, 403);
+        assert.equal(error.retryable, false);
+        assert.ok(error.title, 'a title is required');
+        assert.ok(error.body, 'an explanation is required');
+        return true;
+      },
+    );
+  });
+
+  test('a banned user (403 user_banned) is explained without revealing backend detail', async () => {
+    const { client } = harness({
+      responses: [{ status: 403, json: { error_code: 'user_banned', message: 'User is banned' } }],
+    });
+    await assert.rejects(
+      () => client.verifyTokenHash({ type: 'signup', tokenHash: '0'.repeat(56) }),
+      (error) => {
+        assert.equal(error.code, 'user_banned');
+        assert.equal(error.status, 403);
+        assert.ok(error.title && error.body);
+        return true;
+      },
+    );
+  });
+
   test('an already-used reset link offers a new reset email', async () => {
     const { client } = harness({
       responses: [{ status: 400, json: { code: 'refresh_token_already_used', message: 'Already used' } }],

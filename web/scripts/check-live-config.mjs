@@ -12,9 +12,12 @@
  *   2. Live read-only probes — three requests that cannot change anything:
  *        GET  /auth/v1/health    project reachable (no key required)
  *        GET  /auth/v1/settings  the configured public key is ACCEPTED
- *        POST /auth/v1/verify    with an obviously invalid token hash: the
- *                                endpoint must reject it with a 4xx, which
- *                                proves the auth API answers this site
+ *        POST /auth/v1/verify    with an obviously invalid token hash: GoTrue must
+ *                                refuse it. It answers HTTP 403 + error_code
+ *                                "otp_expired" (verify.go NewForbiddenError), which
+ *                                is the same reply a player gets for an expired or
+ *                                already-used link. Only a 401 means the key itself
+ *                                was rejected.
  *      No user is created, no email is sent, no password is touched.
  *
  * Exit codes:
@@ -52,6 +55,13 @@ function record(name, status, detail) {
   results.push({ name, status, detail });
   if (status === 'fail') exitCode = 1;
   else if (status === 'unreachable' && exitCode === 0) exitCode = 2;
+}
+
+/** Short, key-free excerpt of a response body, for diagnosing unexpected statuses. */
+function excerpt(payload) {
+  if (!payload) return '(empty body)';
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  return text.length > 160 ? `${text.slice(0, 160)}…` : text;
 }
 
 /** Describes a key without revealing it. */
@@ -130,14 +140,24 @@ if (validated.ok) {
  * 2. Live read-only probes
  * ------------------------------------------------------------------ */
 
+/** The exact headers the website sends: the public key in apikey and Authorization. */
 const keyHeaders = { apikey: key, Authorization: `Bearer ${key}` };
 
 async function runLiveChecks() {
+  // Hosted Supabase answers 401 on /auth/v1/* when the apikey header is absent,
+  // so the health probe sends the same public headers the website sends.
   const health = await probe('live: GET /auth/v1/health', authEndpoint(validated.normalized, '/health'), {
-    expect: (status) =>
-      status === 200
-        ? { status: 'pass', detail: 'the Supabase project is reachable and healthy' }
-        : { status: 'fail', detail: `unexpected health status ${status}` },
+    headers: keyHeaders,
+    expect: (status, payload) => {
+      if (status === 200) {
+        const version = payload?.version ? `, GoTrue ${payload.version}` : '';
+        return { status: 'pass', detail: `the Supabase project is reachable and healthy${version}` };
+      }
+      if (status === 401 || status === 403) {
+        return { status: 'fail', detail: `the project rejected the configured public key (HTTP ${status})` };
+      }
+      return { status: 'fail', detail: `unexpected health status ${status}: ${excerpt(payload)}` };
+    },
   });
   if (health.status === 0) return; // unreachable: already recorded
 
@@ -175,17 +195,24 @@ async function runLiveChecks() {
     headers: { ...keyHeaders, 'Content-Type': 'application/json' },
     body: { type: 'signup', token_hash: BOGUS_TOKEN_HASH },
     expect: (status, payload) => {
-      if (status === 401 || status === 403) {
-        return { status: 'fail', detail: `the public key was rejected by /verify (HTTP ${status})` };
+      // 401 = the gateway rejected our key. 403/400/404 = GoTrue refused the token,
+      // which is the correct answer: verify.go returns
+      // NewForbiddenError(ErrorCodeOTPExpired, "Email link is invalid or has expired").
+      if (status === 401) {
+        return { status: 'fail', detail: `the public key was rejected by /verify (HTTP 401)` };
       }
-      if (status >= 400 && status < 500) {
+      if (status === 403 || status === 400 || status === 404 || status === 422) {
         const code = payload?.error_code || payload?.code || payload?.msg || 'rejected';
-        return { status: 'pass', detail: `correctly refused an invalid token (HTTP ${status}, ${code})` };
+        return {
+          status: 'pass',
+          detail: `correctly refused an invalid token (HTTP ${status}, ${code}) — this is the same ` +
+            'answer a player gets for an expired or already-used link',
+        };
       }
       if (status >= 200 && status < 300) {
         return { status: 'fail', detail: 'an invalid token hash was ACCEPTED — the project is misconfigured' };
       }
-      return { status: 'unreachable', detail: `unexpected status ${status}` };
+      return { status: 'fail', detail: `unexpected status ${status}: ${excerpt(payload)}` };
     },
   });
 }
