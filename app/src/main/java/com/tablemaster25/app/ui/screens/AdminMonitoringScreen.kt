@@ -73,6 +73,12 @@ fun AdminMonitoringScreen(
     var loading by remember { mutableStateOf(false) }
     var settingsMessage by remember { mutableStateOf<String?>(null) }
 
+    // Emergency backend configuration (administrator only). Normal players never see this: the
+    // app is configured at build time from the SUPABASE_URL / SUPABASE_ANON_KEY build values.
+    val auth by vm.cloudAuth.collectAsState()
+    var customUrl by remember(state.settings.customSupabaseUrl) { mutableStateOf(state.settings.customSupabaseUrl) }
+    var customKey by remember(state.settings.customSupabaseAnonKey) { mutableStateOf(state.settings.customSupabaseAnonKey) }
+
     // Free-plan warning thresholds (Admin Settings). These are app-side alert levels only.
     var egressWarnMb by remember(state.settings.egressWarningMb) { mutableStateOf(state.settings.egressWarningMb.toString()) }
     var apiBudgetWarn by remember(state.settings.apiBudgetWarningCount) { mutableStateOf(state.settings.apiBudgetWarningCount.toString()) }
@@ -503,6 +509,87 @@ fun AdminMonitoringScreen(
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+
+                item {
+                    Card(shape = RoundedCornerShape(20.dp)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Emergency Backend Configuration", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                            Text(
+                                "Administrator only. The app normally uses the Supabase project URL and anon public " +
+                                    "key compiled in from the build secrets, so players are never asked for backend " +
+                                    "configuration. Use this only to point a test build at another project.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val urlFieldError = auth.urlError
+                            val keyFieldError = auth.keyError
+                            OutlinedTextField(
+                                value = customUrl,
+                                onValueChange = { customUrl = it },
+                                label = { Text("Supabase Project URL") },
+                                singleLine = true,
+                                isError = urlFieldError != null,
+                                supportingText = if (urlFieldError != null) {
+                                    { Text(urlFieldError, color = Color(0xFFFF6B6B), fontSize = 11.sp) }
+                                } else {
+                                    { Text("Format: https://PROJECT_REF.supabase.co — never append /rest/v1 or /auth/v1.", fontSize = 11.sp) }
+                                },
+                                enabled = !auth.busy,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = customKey,
+                                onValueChange = { customKey = it },
+                                label = { Text("Supabase Anon Public Key") },
+                                singleLine = true,
+                                isError = keyFieldError != null,
+                                supportingText = if (keyFieldError != null) {
+                                    { Text(keyFieldError, color = Color(0xFFFF6B6B), fontSize = 11.sp) }
+                                } else {
+                                    null
+                                },
+                                enabled = !auth.busy,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                "A service_role / secret key must never be entered here or shipped in the APK.",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFF9F1C)
+                            )
+                            Button(
+                                onClick = {
+                                    vm.applyBackendConfig(customUrl, customKey)
+                                    settingsMessage = null
+                                },
+                                enabled = !auth.busy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (auth.busy && auth.busyLabel == "Apply Backend Config") {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(15.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Text("Applying…")
+                                    }
+                                } else {
+                                    Text("Apply Backend Config")
+                                }
+                            }
+                            auth.error?.let { err ->
+                                Text(err, fontSize = 12.sp, color = Color(0xFFFF6B6B), fontWeight = FontWeight.SemiBold)
+                            }
+                            if (auth.busy && auth.busyLabel == "Apply Backend Config") {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
                         }
                     }
                 }

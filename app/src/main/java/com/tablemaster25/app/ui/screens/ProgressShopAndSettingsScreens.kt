@@ -1,5 +1,8 @@
 package com.tablemaster25.app.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -17,6 +20,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tablemaster25.app.data.remote.OAuthProviderStatus
+import com.tablemaster25.app.data.remote.OAuthProviders
 import com.tablemaster25.app.domain.model.GameCatalog
 import com.tablemaster25.app.domain.model.MasteryStatus
 import com.tablemaster25.app.domain.model.SpacedRepetitionScheduler
@@ -238,15 +243,19 @@ fun AchievementsShopScreen(
 /**
  * Player-facing Profile & Settings.
  *
- * NOTE: the backend usage / free-plan monitoring card was REMOVED from this screen. Backend usage
- * statistics, API counters and free-plan alert thresholds are administrator-only and now live in
- * Admin Portal -> Admin Settings (see [AdminMonitoringScreen]), behind a backend-verified admin
- * role check. Normal players must never see them.
+ * REMOVED FROM THIS SCREEN (administrator-only, now in Admin Portal -> Admin Settings):
+ *  - the backend usage / free-plan monitoring card (counters, egress, alert thresholds),
+ *  - the backend configuration card. Players must never be asked for a Supabase URL, anon key or
+ *    any backend endpoint. The app uses the build-time configuration injected from the GitHub
+ *    Actions secrets; an emergency override lives inside the authorized Admin Portal only.
+ *
+ * Sign Up now opens the dedicated CREATE YOUR ACCOUNT screen instead of registering inline.
  */
 @Composable
 fun ProfileSettingsScreen(
     state: MainUiState,
     vm: AppViewModel,
+    onOpenSignUp: () -> Unit = {},
     onOpenAdminPortal: () -> Unit = {},
     onBack: () -> Unit
 ) {
@@ -256,8 +265,6 @@ fun ProfileSettingsScreen(
     var displayName by remember(state.profile.displayName) { mutableStateOf(state.profile.displayName) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var customUrl by remember(state.settings.customSupabaseUrl) { mutableStateOf(state.settings.customSupabaseUrl) }
-    var customKey by remember(state.settings.customSupabaseAnonKey) { mutableStateOf(state.settings.customSupabaseAnonKey) }
 
     // Observable cloud/auth state from the ViewModel: this is what makes the buttons respond,
     // show a spinner, disable re-entry and report real Supabase results.
@@ -368,12 +375,10 @@ fun ProfileSettingsScreen(
                             }
 
                             OutlinedButton(
-                                onClick = { vm.signUp(email, password) },
+                                onClick = onOpenSignUp,
                                 enabled = !auth.busy,
                                 modifier = Modifier.weight(1f)
-                            ) {
-                                AuthButtonLabel("Sign Up", auth.busy && auth.busyLabel == "Sign Up")
-                            }
+                            ) { Text("Sign Up") }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             TextButton(
@@ -381,18 +386,36 @@ fun ProfileSettingsScreen(
                                 enabled = !auth.busy
                             ) { Text("Reset Password") }
 
-                            TextButton(
-                                onClick = { vm.syncNow() },
-                                enabled = !auth.busy
-                            ) { Text("Sync Now") }
-
+                            // Sync is a signed-in-only cloud action.
                             if (auth.signedIn) {
+                                TextButton(
+                                    onClick = { vm.syncNow() },
+                                    enabled = !auth.busy
+                                ) { Text("Sync Now") }
+
                                 TextButton(
                                     onClick = { vm.signOutCloud() },
                                     enabled = !auth.busy
                                 ) { Text("Logout", color = Color(0xFFFF6B6B)) }
                             }
                         }
+
+                        // Social sign-in through the official Supabase OAuth flow. A button is only
+                        // shown when Supabase confirms the provider is enabled for this project.
+                        SocialSignInButton(
+                            label = "CONTINUE WITH GOOGLE",
+                            status = auth.googleStatus,
+                            busy = auth.busy,
+                            busyLabel = auth.busyLabel,
+                            onClick = { vm.startOAuthSignIn(OAuthProviders.GOOGLE) { url -> launchInSecureBrowser(context, url) } }
+                        )
+                        SocialSignInButton(
+                            label = "CONTINUE WITH FACEBOOK",
+                            status = auth.facebookStatus,
+                            busy = auth.busy,
+                            busyLabel = auth.busyLabel,
+                            onClick = { vm.startOAuthSignIn(OAuthProviders.FACEBOOK) { url -> launchInSecureBrowser(context, url) } }
+                        )
 
                         auth.message?.let { msg ->
                             Text(msg, fontSize = 12.sp, color = Color(0xFF06D6A0), fontWeight = FontWeight.SemiBold)
@@ -456,61 +479,65 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // Runtime Supabase Config (for testing without rebuilding APK)
-            item {
-                Card(shape = RoundedCornerShape(20.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Supabase Backend Configuration (Optional)", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
-                        val urlFieldError = auth.urlError
-                        val keyFieldError = auth.keyError
-                        OutlinedTextField(
-                            value = customUrl,
-                            onValueChange = { customUrl = it },
-                            label = { Text("Supabase Project URL") },
-                            singleLine = true,
-                            isError = urlFieldError != null,
-                            supportingText = if (urlFieldError != null) {
-                                { Text(urlFieldError, color = Color(0xFFFF6B6B), fontSize = 11.sp) }
-                            } else {
-                                null
-                            },
-                            enabled = !auth.busy,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = customKey,
-                            onValueChange = { customKey = it },
-                            label = { Text("Supabase Anon Public Key") },
-                            singleLine = true,
-                            isError = keyFieldError != null,
-                            supportingText = if (keyFieldError != null) {
-                                { Text(keyFieldError, color = Color(0xFFFF6B6B), fontSize = 11.sp) }
-                            } else {
-                                null
-                            },
-                            enabled = !auth.busy,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            "Only the public anon key belongs here. A service_role / secret key must never be " +
-                                "entered into or shipped with the app.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = { vm.applyBackendConfig(customUrl, customKey) },
-                            enabled = !auth.busy
-                        ) {
-                            AuthButtonLabel("Apply Backend Config", auth.busy && auth.busyLabel == "Apply Backend Config")
-                        }
-                    }
-                }
-            }
+            // The player-side backend configuration card was REMOVED: backend configuration is
+            // internal to the app (build-time SUPABASE_URL / SUPABASE_ANON_KEY from the GitHub
+            // Actions secrets). An emergency override remains available only in Admin Portal ->
+            // Admin Settings, after backend admin-role verification.
 
             // NOTE: The backend usage / free-plan monitoring card intentionally no longer exists
-            // here. It was moved to Admin Portal -> Admin Settings, gated by a backend-verified
-            // admin role, because normal players must never see backend counters or alert config.
+            // here either. It was moved to Admin Portal -> Admin Settings, gated by a
+            // backend-verified admin role, because normal players must never see backend
+            // counters, alert thresholds or backend configuration.
         }
+    }
+}
+
+/**
+ * Social sign-in row. Shows a real, working button only when Supabase reports the provider as
+ * enabled; otherwise it explains that provider configuration is still required instead of
+ * offering a button that cannot authenticate anyone.
+ */
+@Composable
+private fun SocialSignInButton(
+    label: String,
+    status: OAuthProviderStatus?,
+    busy: Boolean,
+    busyLabel: String,
+    onClick: () -> Unit
+) {
+    when {
+        status == null -> Unit // availability not probed yet (backend not configured / still loading)
+        status.available -> OutlinedButton(
+            onClick = onClick,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            AuthButtonLabel(label, busy && busyLabel == label)
+        }
+        else -> Text(
+            text = "$label is not available yet: ${status.reason} " +
+                "Enable it in Supabase Dashboard -> Authentication -> Providers, then rebuild.",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * Opens the Supabase OAuth authorize URL in a Chrome Custom Tab (falling back to the system
+ * browser). The provider consent screen therefore runs in a real, secure browser session and the
+ * result comes back through the verified `tablemaster25://auth-callback` deep link.
+ */
+internal fun launchInSecureBrowser(context: Context, url: String) {
+    val uri = android.net.Uri.parse(url)
+    val launched = runCatching {
+        CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .build()
+            .launchUrl(context, uri)
+    }.isSuccess
+    if (!launched) {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
     }
 }
 

@@ -90,19 +90,49 @@ class SupabaseClient(
     private val matchQuestionCache = ConcurrentHashMap<String, List<MatchQuestionDto>>()
     private val submittedAnswerKeys = ConcurrentHashMap.newKeySet<String>()
 
-    override fun updateRuntimeConfig(url: String, anonKey: String) {
-        customUrl = url.trim().trimEnd('/')
-        customAnonKey = anonKey.trim()
+    /** Client that never follows redirects, so a 3xx from /auth/v1/authorize proves a provider is enabled. */
+    private val noRedirectClient by lazy {
+        httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
     }
 
+    /** Cached provider availability so opening the auth card does not re-probe Supabase every time. */
+    private val oauthProviderCache = ConcurrentHashMap<String, OAuthProviderStatus>()
+
+    override fun updateRuntimeConfig(url: String, anonKey: String) {
+        customUrl = url.trim()
+        customAnonKey = anonKey.trim()
+        oauthProviderCache.clear()
+    }
+
+    /**
+     * The normalized Supabase project origin (scheme + host only). Any `/rest/v1`, `/auth/v1` or
+     * similar suffix that was pasted into the configuration is stripped here, which is what fixes
+     * the "Invalid path specified in request URL" (PostgREST PGRST125) auth failures.
+     */
+    private val normalizedRoot: SupabaseRoot
+        get() = SupabaseEndpoints.normalizeRoot(customUrl.ifBlank { BuildConfig.SUPABASE_URL })
+
     val activeUrl: String
-        get() = customUrl.ifBlank { BuildConfig.SUPABASE_URL.trim().trimEnd('/') }
+        get() = normalizedRoot.url
 
     val activeAnonKey: String
         get() = customAnonKey.ifBlank { BuildConfig.SUPABASE_ANON_KEY.trim() }
 
+    /** Human readable reason why the backend cannot be used, or null when it is ready. */
+    val configurationProblem: String?
+        get() {
+            val root = normalizedRoot
+            return when {
+                root.problem != null -> root.problem
+                activeAnonKey.isBlank() ->
+                    "No Supabase anon (public) key is configured. It is compiled into the app from the " +
+                        "SUPABASE_ANON_KEY build value; a service_role key must never be used."
+                else -> null
+            }
+        }
+
     override val isConfigured: Boolean
-        get() = activeUrl.startsWith("http") && activeAnonKey.isNotBlank()
+        get() = configurationProblem == null
 
     fun getAccessToken(): String = sessionStore.getString("access_token", "")
     override fun getUserId(): String = sessionStore.getString("user_id", "")
@@ -184,7 +214,7 @@ class SupabaseClient(
                 .toString()
                 .toRequestBody("application/json".toMediaType())
             val req = Request.Builder()
-                .url("$activeUrl/auth/v1/token?grant_type=refresh_token")
+                .url(SupabaseEndpoints.token(activeUrl, "refresh_token"))
                 .addHeader("apikey", activeAnonKey)
                 .post(body)
                 .build()
@@ -215,7 +245,7 @@ class SupabaseClient(
             val token = getAccessToken()
             if (token.isNotBlank()) {
                 val req = Request.Builder()
-                    .url("$activeUrl/auth/v1/logout")
+                    .url(SupabaseEndpoints.logout(activeUrl))
                     .addHeader("apikey", activeAnonKey)
                     .addHeader("Authorization", "Bearer $token")
                     .post("".toRequestBody("application/json".toMediaType()))
@@ -239,7 +269,7 @@ class SupabaseClient(
             }.toString().toRequestBody("application/json".toMediaType())
 
             val req = Request.Builder()
-                .url("$activeUrl/auth/v1/signup")
+                .url(SupabaseEndpoints.signup(activeUrl))
                 .addHeader("apikey", activeAnonKey)
                 .post(body)
                 .build()
@@ -279,7 +309,7 @@ class SupabaseClient(
             }.toString().toRequestBody("application/json".toMediaType())
 
             val req = Request.Builder()
-                .url("$activeUrl/auth/v1/token?grant_type=password")
+                .url(SupabaseEndpoints.token(activeUrl, "password"))
                 .addHeader("apikey", activeAnonKey)
                 .post(body)
                 .build()
@@ -306,7 +336,7 @@ class SupabaseClient(
                 .toString()
                 .toRequestBody("application/json".toMediaType())
             val req = Request.Builder()
-                .url("$activeUrl/auth/v1/recover")
+                .url(SupabaseEndpoints.recover(activeUrl))
                 .addHeader("apikey", activeAnonKey)
                 .post(body)
                 .build()
@@ -316,6 +346,181 @@ class SupabaseClient(
                 if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // Social sign-in through the official Supabase Auth OAuth flow (PKCE).
+    // No Google/Facebook client secret is ever stored in the app: Supabase
+    // holds the provider credentials and only the redirect result comes back.
+    // ---------------------------------------------------------------------
+
+    override suspend fun checkOAuthProvider(provider: String): OAuthProviderStatus = withContext(Dispatchers.IO) {
+        if (!isConfigured) {
+            return@withContext OAuthProviderStatus(
+                provider,
+                available = false,
+                reason = configurationProblem ?: "Supabase backend is not configured."
+            )
+        }
+        oauthProviderCache[provider]?.let { return@withContext it }
+
+        val status = runCatching {
+            val url = SupabaseEndpoints.authorize(activeUrl, provider, OAuthRedirect.URL)
+            val req = Request.Builder().url(url).addHeader("apikey", activeAnonKey).get().build()
+            noRedirectClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall((url.length + raw.length).toLong(), isAuth = true)
+                val name = OAuthProviders.displayName(provider)
+                when {
+                    // GoTrue answers an enabled provider with a redirect to the consent screen.
+                    resp.code in 300..399 -> OAuthProviderStatus(provider, available = true)
+                    resp.isSuccessful -> OAuthProviderStatus(
+                        provider,
+                        available = false,
+                        reason = "$name sign-in returned HTTP ${resp.code} instead of a provider redirect. " +
+                            "Check the provider configuration in the Supabase Dashboard."
+                    )
+                    else -> OAuthProviderStatus(
+                        provider,
+                        available = false,
+                        reason = "$name sign-in is not enabled for this Supabase project " +
+                            "(${parseSupabaseError(raw, resp.code)})."
+                    )
+                }
+            }
+        }.getOrElse { err ->
+            OAuthProviderStatus(
+                provider,
+                available = false,
+                reason = AuthErrorMapper.friendly(err.message)
+            )
+        }
+        oauthProviderCache[provider] = status
+        status
+    }
+
+    override fun buildOAuthAuthorizeUrl(provider: String): Result<String> {
+        if (!isConfigured) {
+            return Result.failure(
+                IllegalStateException(configurationProblem ?: "Supabase backend is not configured.")
+            )
+        }
+        return runCatching {
+            // A fresh verifier per attempt; only its S256 challenge is sent to Supabase.
+            val verifier = Pkce.codeVerifier()
+            sessionStore.putString(KEY_PKCE_VERIFIER, verifier)
+            SupabaseEndpoints.authorize(
+                root = activeUrl,
+                provider = provider,
+                redirectTo = OAuthRedirect.URL,
+                codeChallenge = Pkce.codeChallenge(verifier)
+            )
+        }
+    }
+
+    override suspend fun handleOAuthCallback(uri: String): Result<SupabaseSession> = withContext(Dispatchers.IO) {
+        val callback = OAuthCallbackParser.parse(uri)
+        if (!callback.isCallback) {
+            return@withContext Result.failure(
+                IllegalStateException("That link is not a TABLE MASTER 25 sign-in callback.")
+            )
+        }
+        if (callback.hasError) {
+            recordTelemetryBestEffort("AUTH_FAIL", "oauth ${callback.error}")
+            return@withContext Result.failure(
+                IllegalStateException(
+                    AuthErrorMapper.friendly(callback.errorDescription.ifBlank { callback.error })
+                )
+            )
+        }
+        if (!isConfigured) {
+            return@withContext Result.failure(
+                IllegalStateException(configurationProblem ?: "Supabase backend is not configured.")
+            )
+        }
+
+        when {
+            // Implicit flow: tokens come back in the URL fragment. Validate them against GoTrue
+            // before trusting them, so a forged link can never create a signed-in state.
+            callback.hasTokens -> {
+                val user = fetchAuthUser(callback.accessToken).getOrElse {
+                    clearSession()
+                    return@withContext Result.failure(
+                        IllegalStateException("Supabase rejected the returned sign-in token. Please try again.")
+                    )
+                }
+                val session = SupabaseSession(
+                    accessToken = callback.accessToken,
+                    refreshToken = callback.refreshToken,
+                    expiresIn = if (callback.expiresIn > 0) callback.expiresIn else 3600L,
+                    user = user
+                )
+                saveSession(session)
+                sessionStore.putString(KEY_PKCE_VERIFIER, "")
+                Result.success(session)
+            }
+
+            // PKCE flow: exchange the one-time code together with the stored verifier.
+            callback.hasCode -> {
+                val verifier = sessionStore.getString(KEY_PKCE_VERIFIER, "")
+                if (verifier.isBlank()) {
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            "That sign-in attempt expired. Please tap the social sign-in button again."
+                        )
+                    )
+                }
+                exchangePkceCode(callback.code, verifier)
+            }
+
+            else -> Result.failure(
+                IllegalStateException("The sign-in link did not contain a session. Please try again.")
+            )
+        }
+    }
+
+    /** Confirms a token really belongs to an authenticated Supabase user and returns that user. */
+    private suspend fun fetchAuthUser(accessToken: String): Result<SupabaseAuthUser> = runCatching {
+        val req = Request.Builder()
+            .url(SupabaseEndpoints.user(activeUrl))
+            .addHeader("apikey", activeAnonKey)
+            .addHeader("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
+            if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+            json.decodeFromString<SupabaseAuthUser>(raw)
+        }
+    }
+
+    private suspend fun exchangePkceCode(code: String, verifier: String): Result<SupabaseSession> {
+        val result = runCatching {
+            val payload = buildJsonObject {
+                put("auth_code", code)
+                put("code_verifier", verifier)
+            }.toString()
+            val req = Request.Builder()
+                .url(SupabaseEndpoints.token(activeUrl, "pkce"))
+                .addHeader("apikey", activeAnonKey)
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall((payload.length + raw.length).toLong(), isAuth = true)
+                if (!resp.isSuccessful) {
+                    recordTelemetryBestEffort("AUTH_FAIL", "oauth pkce HTTP ${resp.code}")
+                    error(parseSupabaseError(raw, resp.code))
+                }
+                val session = json.decodeFromString<SupabaseSession>(raw)
+                if (session.accessToken.isBlank()) error("Supabase did not return a session for this sign-in.")
+                saveSession(session)
+                session
+            }
+        }
+        sessionStore.putString(KEY_PKCE_VERIFIER, "")
+        return result
     }
 
     override suspend fun joinOrCreateQuickMatch(mode: String, skillTier: Int): Result<QuickMatchResponse> =
@@ -384,7 +589,7 @@ class SupabaseClient(
     }
 
     override suspend fun fetchRoomPlayers(roomId: String): Result<List<RoomPlayerDto>> =
-        getRestList("/rest/v1/multiplayer_players?room_id=eq.$roomId&select=id,room_id,user_id,display_name,score,correct_count,current_question_index,is_connected&order=score.desc")
+        getRestList("/multiplayer_players?room_id=eq.$roomId&select=id,room_id,user_id,display_name,score,correct_count,current_question_index,is_connected&order=score.desc")
 
     override suspend fun fetchLeaderboard(
         orderColumn: String,
@@ -400,7 +605,7 @@ class SupabaseClient(
                 return Result.success(cached.value)
             }
         }
-        val res = getRestList<LeaderboardEntryDto>("/rest/v1/leaderboard?order=$orderColumn.desc&limit=$limit")
+        val res = getRestList<LeaderboardEntryDto>("/leaderboard?order=$orderColumn.desc&limit=$limit")
         res.onSuccess {
             leaderboardCache[cacheKey] = TimedCacheEntry(it, now + LEADERBOARD_CACHE_TTL_MS)
         }
@@ -436,7 +641,7 @@ class SupabaseClient(
             usageTracker.recordCacheHit()
             return Result.success(cached.value)
         }
-        val res = getRestList<TournamentDto>("/rest/v1/tournament?order=starts_at.desc&limit=10")
+        val res = getRestList<TournamentDto>("/tournament?order=starts_at.desc&limit=10")
         res.onSuccess {
             tournamentCache = TimedCacheEntry(it, now + TOURNAMENT_CACHE_TTL_MS)
         }
@@ -480,7 +685,7 @@ class SupabaseClient(
                 val payload = rows.toString()
                 val resp = executeWithAuthRetry { token ->
                     Request.Builder()
-                        .url("$activeUrl/rest/v1/user_achievements")
+                        .url(SupabaseEndpoints.table(activeUrl, "user_achievements"))
                         .addHeader("apikey", activeAnonKey)
                         .addHeader("Authorization", "Bearer $token")
                         // Idempotent: re-syncing the same achievement is ignored, never duplicated.
@@ -498,7 +703,7 @@ class SupabaseClient(
         }
 
     override suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>> =
-        getRestList("/rest/v1/users?or=(player_code.ilike.*${query.trim()}*,email.ilike.*${query.trim()}*)&select=id,player_code,user_profiles(display_name,level,total_xp)&limit=15")
+        getRestList("/users?or=(player_code.ilike.*${query.trim()}*,email.ilike.*${query.trim()}*)&select=id,player_code,user_profiles(display_name,level,total_xp)&limit=15")
 
     override suspend fun sendFriendRequest(receiverId: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isConfigured || !isSignedIn()) return@withContext Result.failure(IllegalStateException("Not signed in"))
@@ -509,7 +714,7 @@ class SupabaseClient(
                 put("status", "PENDING")
             }.toString()
             val req = Request.Builder()
-                .url("$activeUrl/rest/v1/friend_requests")
+                .url(SupabaseEndpoints.table(activeUrl, "friend_requests"))
                 .addHeader("apikey", activeAnonKey)
                 .addHeader("Authorization", "Bearer ${getAccessToken()}")
                 .post(payload.toRequestBody("application/json".toMediaType()))
@@ -531,7 +736,7 @@ class SupabaseClient(
             usageTracker.recordCacheHit()
             return Result.success(cached.value)
         }
-        val res = getRestList<FriendRequestDto>("/rest/v1/friend_requests?receiver_id=eq.$uid&status=eq.PENDING")
+        val res = getRestList<FriendRequestDto>("/friend_requests?receiver_id=eq.$uid&status=eq.PENDING")
         res.onSuccess {
             friendRequestCache = TimedCacheEntry(it, now + FRIEND_REQ_CACHE_TTL_MS)
         }
@@ -554,7 +759,7 @@ class SupabaseClient(
                 put("p_detail", detail.take(240))
             }.toString()
             val builder = Request.Builder()
-                .url("$activeUrl/rest/v1/rpc/log_telemetry_event")
+                .url(SupabaseEndpoints.rpc(activeUrl, "log_telemetry_event"))
                 .addHeader("apikey", activeAnonKey)
                 .post(payload.toRequestBody("application/json".toMediaType()))
             val token = getAccessToken()
@@ -581,9 +786,7 @@ class SupabaseClient(
 
     private fun openWebSocket(roomId: String) {
         closeSocketOnly()
-        val wsUrl = activeUrl
-            .replace("https://", "wss://")
-            .replace("http://", "ws://") + "/realtime/v1/websocket?apikey=$activeAnonKey&vsn=1.0.0"
+        val wsUrl = SupabaseEndpoints.realtime(activeUrl, activeAnonKey)
 
         val request = Request.Builder().url(wsUrl).build()
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
@@ -712,7 +915,7 @@ class SupabaseClient(
                 val payload = bodyObj.toString()
                 val resp = executeWithAuthRetry { token ->
                     Request.Builder()
-                        .url("$activeUrl/rest/v1/rpc/$fnName")
+                        .url(SupabaseEndpoints.rpc(activeUrl, fnName))
                         .addHeader("apikey", activeAnonKey)
                         .addHeader("Authorization", "Bearer $token")
                         .post(payload.toRequestBody("application/json".toMediaType()))
@@ -731,6 +934,11 @@ class SupabaseClient(
             }
         }
 
+    /**
+     * Reads a PostgREST collection. [pathAndQuery] must start right after `/rest/v1`
+     * (for example "/leaderboard?order=all_time_xp.desc&limit=50"); the base path is appended
+     * exactly once by [SupabaseEndpoints.rest].
+     */
     private suspend inline fun <reified T> getRestList(pathAndQuery: String): Result<List<T>> =
         withContext(Dispatchers.IO) {
             if (!isConfigured) {
@@ -739,7 +947,7 @@ class SupabaseClient(
             runCatching {
                 val resp = executeWithAuthRetry { token ->
                     val builder = Request.Builder()
-                        .url("$activeUrl$pathAndQuery")
+                        .url(SupabaseEndpoints.rest(activeUrl, pathAndQuery))
                         .addHeader("apikey", activeAnonKey)
                     if (token.isNotBlank()) {
                         builder.addHeader("Authorization", "Bearer $token")
@@ -772,5 +980,8 @@ class SupabaseClient(
 
         /** Treat a token as expired 30s early so in-flight requests never carry a dead JWT. */
         const val SESSION_EXPIRY_SAFETY_MS = 30_000L
+
+        /** One-time PKCE verifier kept only until the OAuth callback returns. */
+        private const val KEY_PKCE_VERIFIER = "pkce_code_verifier"
     }
 }

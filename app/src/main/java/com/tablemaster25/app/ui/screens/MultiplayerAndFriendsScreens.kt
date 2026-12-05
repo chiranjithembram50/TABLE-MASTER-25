@@ -46,7 +46,7 @@ fun OnlineCompetitionScreen(
     var statusMsg by remember {
         mutableStateOf(
             if (isReadyOnline) "Connected to Supabase! Pick Quick Match, 1v1, Group Battle, or AI Practice."
-            else "Backend offline or not signed in. Connect Supabase in Profile & Settings for live multiplayer — or train in clearly labeled AI Practice mode below!"
+            else "Sign in or create a free account to use this online feature. You can continue playing without an account — train in the clearly labeled AI Practice mode below!"
         )
     }
     var activeRoom by remember { mutableStateOf<QuickMatchResponse?>(null) }
@@ -152,7 +152,7 @@ fun OnlineCompetitionScreen(
             if (!isReadyOnline) {
                 item {
                     OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
-                        Text("Configure Supabase & Sign In")
+                        Text("Sign In / Create Free Account")
                     }
                 }
             }
@@ -494,7 +494,7 @@ fun FriendsChallengeScreen(
                                                 }
                                                 .onFailure { statusText = it.message ?: "Could not create room." }
                                         } else {
-                                            statusText = "Connect & sign in to Supabase in Profile & Settings to host private rooms."
+                                            statusText = "Sign in or create a free account to use this online feature. You can continue playing without an account."
                                         }
                                     }
                                 },
@@ -520,7 +520,7 @@ fun FriendsChallengeScreen(
                                             .onSuccess { statusText = "Joined room ${it.roomCode} (${it.status})! Open Online Competition to play." }
                                             .onFailure { statusText = it.message ?: "Could not join room." }
                                     } else {
-                                        statusText = "Connect & sign in to Supabase in Profile & Settings to join online room $roomCodeInput."
+                                        statusText = "Sign in or create a free account to use this online feature. You can continue playing without an account."
                                     }
                                 }
                             },
@@ -596,7 +596,12 @@ fun LeaderboardScreen(
     )
     var selectedCol by remember { mutableStateOf("all_time_xp") }
     var entries by remember { mutableStateOf<List<LeaderboardEntryDto>>(emptyList()) }
-    var infoMsg by remember { mutableStateOf("Showing your local profile rank. Connect Supabase for live global rankings!") }
+    var infoMsg by remember {
+        mutableStateOf(
+            "Showing your local profile rank. Sign in or create a free account to use this online " +
+                "feature. You can continue playing without an account."
+        )
+    }
 
     LaunchedEffect(selectedCol) {
         if (vm.repo.supabase.isConfigured) {

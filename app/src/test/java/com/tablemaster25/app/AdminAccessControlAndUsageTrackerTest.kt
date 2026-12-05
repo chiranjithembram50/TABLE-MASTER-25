@@ -180,6 +180,90 @@ class AdminAccessControlAndUsageTrackerTest {
     ).firstOrNull { it.exists() }
 
     @Test
+    fun playerSideBackendConfigurationIsRemovedAndOnlyAdminsCanOverrideIt() {
+        val profile = sourceFile("com/tablemaster25/app/ui/screens/ProgressShopAndSettingsScreens.kt")
+        val admin = sourceFile("com/tablemaster25/app/ui/screens/AdminMonitoringScreen.kt")
+        assertNotNull(profile)
+        assertNotNull(admin)
+        val profileSrc = profile!!.readText()
+        val adminSrc = admin!!.readText()
+
+        // Players must never be asked for a Supabase URL, anon key or backend endpoint.
+        listOf(
+            "Supabase Backend Configuration",
+            "Supabase Project URL",
+            "Supabase Anon Public Key",
+            "Apply Backend Config",
+            "customSupabaseUrl",
+            "customSupabaseAnonKey"
+        ).forEach { forbidden ->
+            assertFalse(
+                "Player Profile & Settings must not contain \"$forbidden\"",
+                profileSrc.contains(forbidden)
+            )
+        }
+
+        // The emergency override still exists, but only inside the admin-gated Admin Settings tab.
+        assertTrue(adminSrc.contains("Emergency Backend Configuration"))
+        assertTrue(adminSrc.contains("Supabase Project URL"))
+        assertTrue(adminSrc.contains("Apply Backend Config"))
+        val settingsTabIndex = adminSrc.indexOf("adminTab == TAB_SETTINGS")
+        val configIndex = adminSrc.indexOf("Emergency Backend Configuration")
+        assertTrue("Admin config must live in the Admin Settings tab", settingsTabIndex in 0 until configIndex)
+        assertTrue(
+            "Admin config must stay behind the verified admin check",
+            adminSrc.contains("if (isAdmin == true && adminTab == TAB_SETTINGS)")
+        )
+    }
+
+    @Test
+    fun registrationMovedToItsOwnCreateYourAccountScreen() {
+        val signUp = sourceFile("com/tablemaster25/app/ui/screens/CloudSignUpScreen.kt")
+        val profile = sourceFile("com/tablemaster25/app/ui/screens/ProgressShopAndSettingsScreens.kt")
+        assertNotNull("Registration screen must exist", signUp)
+        assertNotNull(profile)
+        val signUpSrc = signUp!!.readText()
+        val profileSrc = profile!!.readText()
+
+        listOf(
+            "CREATE YOUR ACCOUNT",
+            "Email Address",
+            "Create Password",
+            "Confirm Password",
+            "CREATE ACCOUNT",
+            "BACK TO SIGN IN",
+            "confirmPasswordError",
+            "registerAccount"
+        ).forEach { required ->
+            assertTrue("Registration screen must contain \"$required\"", signUpSrc.contains(required))
+        }
+        assertTrue(
+            "Password visibility toggle is required",
+            signUpSrc.contains("VisibilityOff") && signUpSrc.contains("passwordVisible")
+        )
+        assertTrue(
+            "Exact confirmation wording is required",
+            signUpSrc.contains("Account created successfully. Please verify your email before signing in.")
+        )
+        assertTrue(
+            "The player card must navigate to the registration screen instead of registering inline",
+            profileSrc.contains("onOpenSignUp")
+        )
+        assertFalse(
+            "Registration must not be submitted from the Account & Sync card",
+            profileSrc.contains("vm.registerAccount")
+        )
+        assertTrue(
+            "Social sign-in must be offered on the Account & Sync screen",
+            profileSrc.contains("CONTINUE WITH GOOGLE") && profileSrc.contains("CONTINUE WITH FACEBOOK")
+        )
+        assertTrue(
+            "Cloud Account & Sync must stay optional for players",
+            profileSrc.contains("Cloud Account & Sync")
+        )
+    }
+
+    @Test
     fun backendUsageMonitorIsRemovedFromPlayerProfileAndPresentInAdminPortal() {
         val profile = sourceFile("com/tablemaster25/app/ui/screens/ProgressShopAndSettingsScreens.kt")
         val admin = sourceFile("com/tablemaster25/app/ui/screens/AdminMonitoringScreen.kt")

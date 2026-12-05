@@ -11,6 +11,8 @@ import com.tablemaster25.app.data.local.*
 import com.tablemaster25.app.data.remote.AuthErrorMapper
 import com.tablemaster25.app.data.remote.AuthValidator
 import com.tablemaster25.app.data.remote.GameBackendPort
+import com.tablemaster25.app.data.remote.OAuthProviders
+import com.tablemaster25.app.data.remote.OAuthProviderStatus
 import com.tablemaster25.app.data.repository.AnswerRecordResult
 import com.tablemaster25.app.data.repository.GameRepository
 import com.tablemaster25.app.domain.model.GameCatalog
@@ -42,7 +44,15 @@ data class CloudAuthState(
     val passwordError: String? = null,
     val urlError: String? = null,
     val keyError: String? = null,
-    val syncMessage: String? = null
+    val confirmPasswordError: String? = null,
+    val syncMessage: String? = null,
+    /** True when Supabase created the account but requires email verification before Sign In. */
+    val emailVerificationRequired: Boolean = false,
+    /** True only after Supabase really created the account / returned a session. */
+    val registrationSucceeded: Boolean = false,
+    /** Provider availability probed against the real Supabase Auth endpoint. */
+    val googleStatus: OAuthProviderStatus? = null,
+    val facebookStatus: OAuthProviderStatus? = null
 ) {
     val statusLine: String
         get() = when {
@@ -83,6 +93,9 @@ class AppViewModel(
 
     private val _cloudAuth = MutableStateFlow(CloudAuthState())
     val cloudAuth: StateFlow<CloudAuthState> = _cloudAuth.asStateFlow()
+
+    /** Provider of the OAuth attempt currently waiting for its browser callback. */
+    private var pendingOAuthProvider: String? = null
 
     private val baseDataFlow = combine(
         repo.profileFlow,
@@ -191,6 +204,24 @@ class AppViewModel(
             if (repo.backend.isConfigured) runCatching { repo.backend.restoreSession() }
             refreshCloudAuth()
             verifyAdminRole()
+            probeOAuthProviders()
+        }
+    }
+
+    /**
+     * Asks Supabase whether Google / Facebook sign-in is actually enabled for this project.
+     * The UI shows a real button only for an available provider; otherwise it explains that the
+     * provider still has to be configured in the Supabase Dashboard, instead of offering a
+     * non-functional button.
+     */
+    fun probeOAuthProviders(force: Boolean = false) {
+        val backend = repo.backend
+        if (!backend.isConfigured) return
+        if (!force && _cloudAuth.value.googleStatus != null) return
+        viewModelScope.launch {
+            val google = backend.checkOAuthProvider(OAuthProviders.GOOGLE)
+            val facebook = backend.checkOAuthProvider(OAuthProviders.FACEBOOK)
+            _cloudAuth.update { it.copy(googleStatus = google, facebookStatus = facebook) }
         }
     }
 
@@ -224,6 +255,7 @@ class AppViewModel(
                 error = null,
                 emailError = null,
                 passwordError = null,
+                confirmPasswordError = null,
                 urlError = null,
                 keyError = null
             )
@@ -258,8 +290,11 @@ class AppViewModel(
                 error = null,
                 emailError = null,
                 passwordError = null,
+                confirmPasswordError = null,
                 urlError = null,
-                keyError = null
+                keyError = null,
+                emailVerificationRequired = false,
+                registrationSucceeded = false
             )
         }
         viewModelScope.launch {
@@ -275,37 +310,125 @@ class AppViewModel(
         }
     }
 
-    fun signUp(email: String, password: String) = runAuthAction("Sign Up") { backend ->
-        val errors = AuthValidator.validateCredentials(email, password)
-        _cloudAuth.update { it.copy(emailError = errors.emailError, passwordError = errors.passwordError) }
-        if (!errors.isValid) {
-            _cloudAuth.update { it.copy(error = "Please fix the highlighted fields and try again.") }
-            return@runAuthAction
-        }
-        backend.signUp(email.trim(), password)
-            .onSuccess { session ->
-                val shownEmail = session.email.ifBlank { email.trim() }
-                when {
-                    session.alreadyRegistered -> _cloudAuth.update {
-                        it.copy(
-                            error = "This email is already registered. Use Sign In instead, or tap Reset Password."
-                        )
-                    }
-                    session.requiresEmailConfirmation -> {
-                        // Deliberately NOT marked authenticated: no fake success.
-                        repo.updateAuthState(shownEmail, false)
-                        _cloudAuth.update {
+    /**
+     * Registration from the CREATE YOUR ACCOUNT screen.
+     *
+     * Validation happens before any request, and success is reported ONLY from Supabase's real
+     * response: a confirmation-required sign-up is never presented as a signed-in account.
+     */
+    fun registerAccount(email: String, password: String, confirmPassword: String) =
+        runAuthAction("Create Account") { backend ->
+            val errors = AuthValidator.validateRegistration(email, password, confirmPassword)
+            _cloudAuth.update {
+                it.copy(
+                    emailError = errors.emailError,
+                    passwordError = errors.passwordError,
+                    confirmPasswordError = errors.confirmPasswordError
+                )
+            }
+            if (!errors.isValid) {
+                _cloudAuth.update { it.copy(error = "Please fix the highlighted fields and try again.") }
+                return@runAuthAction
+            }
+            backend.signUp(email.trim(), password)
+                .onSuccess { session ->
+                    val shownEmail = session.email.ifBlank { email.trim() }
+                    when {
+                        session.alreadyRegistered -> _cloudAuth.update {
                             it.copy(
-                                message = "Account created for $shownEmail. Check your inbox (and spam folder) and tap " +
-                                    "the confirmation link, then use Sign In to connect your cloud save."
+                                error = "This email is already registered. Use Sign In instead, or tap Reset Password."
                             )
                         }
-                    }
-                    else -> {
-                        repo.updateAuthState(shownEmail, true)
-                        _cloudAuth.update {
-                            it.copy(message = "Sign up successful! You are signed in as $shownEmail.")
+                        session.requiresEmailConfirmation -> {
+                            // Deliberately NOT marked authenticated: no fake success.
+                            repo.updateAuthState(shownEmail, false)
+                            _cloudAuth.update {
+                                it.copy(
+                                    registrationSucceeded = true,
+                                    emailVerificationRequired = true,
+                                    email = shownEmail,
+                                    message = "Account created successfully. Please verify your email before signing in."
+                                )
+                            }
                         }
+                        else -> {
+                            repo.updateAuthState(shownEmail, true)
+                            _cloudAuth.update {
+                                it.copy(
+                                    registrationSucceeded = true,
+                                    emailVerificationRequired = false,
+                                    message = "Account created successfully. You are now signed in as $shownEmail."
+                                )
+                            }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _cloudAuth.update { it.copy(error = AuthErrorMapper.friendly(err.message)) }
+                }
+        }
+
+    /**
+     * Starts the official Supabase OAuth flow: builds the `/auth/v1/authorize` PKCE URL and hands
+     * it to the caller, which opens it in the secure system browser / Custom Tab. Supabase then
+     * redirects back to `tablemaster25://auth-callback`.
+     */
+    fun startOAuthSignIn(provider: String, launchBrowser: (String) -> Unit) {
+        val backend = repo.backend
+        val name = OAuthProviders.displayName(provider)
+        if (_cloudAuth.value.busy) return
+        if (!backend.isConfigured) {
+            refreshCloudAuth()
+            _cloudAuth.update {
+                it.copy(
+                    error = "Cloud backend is not configured, so $name sign-in cannot start. " +
+                        "This is fixed in the build configuration, not by the player."
+                )
+            }
+            return
+        }
+        backend.buildOAuthAuthorizeUrl(provider)
+            .onSuccess { url ->
+                pendingOAuthProvider = provider
+                _cloudAuth.update {
+                    it.copy(
+                        message = "Opening $name sign-in in your browser. Finish there, then return to the app.",
+                        error = null
+                    )
+                }
+                launchBrowser(url)
+            }
+            .onFailure { err ->
+                _cloudAuth.update { it.copy(error = AuthErrorMapper.friendly(err.message)) }
+            }
+    }
+
+    /** Consumes the browser callback deep link and validates the returned session with Supabase. */
+    fun handleOAuthCallback(uri: String) = runAuthAction("Finishing sign-in") { backend ->
+        val providerName = pendingOAuthProvider?.let { OAuthProviders.displayName(it) } ?: "the provider"
+        pendingOAuthProvider = null
+        backend.handleOAuthCallback(uri)
+            .onSuccess { session ->
+                val shownEmail = session.email.ifBlank { backend.getUserEmail() }
+                if (session.isAuthenticated) {
+                    repo.updateAuthState(shownEmail, true)
+                    _cloudAuth.update {
+                        it.copy(
+                            signedIn = true,
+                            email = shownEmail,
+                            registrationSucceeded = true,
+                            emailVerificationRequired = false,
+                            message = "Signed in with $providerName" +
+                                if (shownEmail.isBlank()) "." else " as $shownEmail. Cloud sync is now active."
+                        )
+                    }
+                } else {
+                    _cloudAuth.update {
+                        it.copy(
+                            emailVerificationRequired = true,
+                            error = "Supabase did not return a session for this $providerName sign-in. " +
+                                "If email confirmation is enabled, verify your email and Sign In again."
+                        )
                     }
                 }
             }
@@ -367,6 +490,7 @@ class AppViewModel(
     /** Clears the cloud session only. Local XP, coins, achievements and progress are untouched. */
     fun signOutCloud() = runAuthAction("Logout") { backend ->
         runCatching { backend.signOut() }
+        pendingOAuthProvider = null
         repo.updateAuthState("", false)
         _cloudAuth.update {
             it.copy(

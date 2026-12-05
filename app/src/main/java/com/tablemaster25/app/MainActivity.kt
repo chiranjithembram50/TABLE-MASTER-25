@@ -1,5 +1,6 @@
 package com.tablemaster25.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,11 +19,13 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.tablemaster25.app.data.remote.OAuthCallbackParser
 import com.tablemaster25.app.domain.model.GameModeId
 import com.tablemaster25.app.ui.AppViewModel
 import com.tablemaster25.app.ui.components.ConfettiBurstOverlay
 import com.tablemaster25.app.ui.screens.*
 import com.tablemaster25.app.ui.theme.TableMasterTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : AppCompatActivity() {
 
@@ -30,17 +33,38 @@ class MainActivity : AppCompatActivity() {
         AppViewModel.Factory(application as TableMasterApp)
     }
 
+    /**
+     * OAuth deep links captured before/while Compose is running
+     * (`tablemaster25://auth-callback#access_token=...` or `?code=...`).
+     */
+    private val pendingOAuthCallback = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val deepLinkRoomCode = intent?.data?.lastPathSegment.orEmpty()
+        captureOAuthCallback(intent)
+        val deepLinkRoomCode = if (OAuthCallbackParser.isAuthCallback(intent?.data?.toString())) {
+            ""
+        } else {
+            intent?.data?.lastPathSegment.orEmpty()
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsState()
             val navController = rememberNavController()
             val snackbarHostState = remember { SnackbarHostState() }
+
+            // Finish the Supabase OAuth flow as soon as the browser redirects back, then show the
+            // real result on the Account & Sync card.
+            val oauthCallback by pendingOAuthCallback.collectAsState()
+            LaunchedEffect(oauthCallback) {
+                val uri = oauthCallback ?: return@LaunchedEffect
+                pendingOAuthCallback.value = null
+                viewModel.handleOAuthCallback(uri)
+                navController.navigate(AppRoute.ProfileSettings.route) { launchSingleTop = true }
+            }
 
             LaunchedEffect(state.bannerNotification) {
                 val msg = state.bannerNotification ?: return@LaunchedEffect
@@ -171,8 +195,15 @@ class MainActivity : AppCompatActivity() {
                                 ProfileSettingsScreen(
                                     state = state,
                                     vm = viewModel,
+                                    onOpenSignUp = { navController.navigate(AppRoute.CloudSignUp.route) },
                                     onOpenAdminPortal = { navController.navigate(AppRoute.AdminMonitoring.route) },
                                     onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(AppRoute.CloudSignUp.route) {
+                                CloudSignUpScreen(
+                                    vm = viewModel,
+                                    onBackToSignIn = { navController.popBackStack() }
                                 )
                             }
                             composable(AppRoute.AdminMonitoring.route) {
@@ -190,6 +221,23 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * The activity is `singleTop`, so the browser redirect returns here while the app is alive.
+     * Only genuine `tablemaster25://auth-callback` links are treated as sign-in callbacks.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureOAuthCallback(intent)
+    }
+
+    private fun captureOAuthCallback(intent: Intent?) {
+        val uri = intent?.data?.toString().orEmpty()
+        if (OAuthCallbackParser.isAuthCallback(uri)) {
+            pendingOAuthCallback.value = uri
         }
     }
 }

@@ -61,6 +61,17 @@
                     android:host="room"
                     android:scheme="tablemaster25" />
             </intent-filter>
+            <!-- Supabase Auth OAuth callback (Google / Facebook / magic link).
+                 Must also be listed in Supabase Dashboard -> Authentication ->
+                 URL Configuration -> Redirect URLs. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="auth-callback"
+                    android:scheme="tablemaster25" />
+            </intent-filter>
         </activity>
 
         <activity

@@ -123,6 +123,9 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.navigation:navigation-compose:2.8.5")
 
+    // Chrome Custom Tabs for the Supabase OAuth (Google / Facebook) browser flow
+    implementation("androidx.browser:browser:1.8.0")
+
     // Coroutines & Serialization
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

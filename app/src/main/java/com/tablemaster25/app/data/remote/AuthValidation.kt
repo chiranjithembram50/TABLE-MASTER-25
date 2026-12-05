@@ -60,6 +60,32 @@ object AuthValidator {
         passwordError = validatePassword(password)
     )
 
+    /** Field errors for the CREATE YOUR ACCOUNT screen, including the confirm-password match. */
+    data class RegistrationErrors(
+        val emailError: String? = null,
+        val passwordError: String? = null,
+        val confirmPasswordError: String? = null
+    ) {
+        val isValid: Boolean get() = emailError == null && passwordError == null && confirmPasswordError == null
+    }
+
+    fun validateConfirmPassword(password: String, confirmPassword: String): String? = when {
+        confirmPassword.isEmpty() -> "Please confirm your password."
+        confirmPassword != password -> "Passwords do not match."
+        else -> null
+    }
+
+    fun validateRegistration(
+        email: String,
+        password: String,
+        confirmPassword: String
+    ): RegistrationErrors = RegistrationErrors(
+        emailError = validateEmail(email),
+        // A mismatch is reported on the confirm field; the password field only reports its own rules.
+        passwordError = validatePassword(password),
+        confirmPasswordError = validateConfirmPassword(password, confirmPassword)
+    )
+
     fun validateCloudEndpoint(url: String, anonKey: String): FieldErrors = FieldErrors(
         emailError = when {
             url.isBlank() -> "Supabase Project URL is required."

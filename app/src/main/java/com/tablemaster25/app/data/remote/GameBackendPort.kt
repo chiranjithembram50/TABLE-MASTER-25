@@ -34,6 +34,21 @@ interface GameBackendPort {
     /** Revokes the session server-side (best effort) and clears it locally. */
     suspend fun signOut(): Result<Unit>
 
+    /**
+     * Asks the real Supabase Auth endpoint whether a social provider (google / facebook) is
+     * enabled for this project, so the UI never shows a button that cannot work.
+     */
+    suspend fun checkOAuthProvider(provider: String): OAuthProviderStatus
+
+    /** Builds the Supabase `/auth/v1/authorize` URL (PKCE) to open in the system browser. */
+    fun buildOAuthAuthorizeUrl(provider: String): Result<String>
+
+    /**
+     * Consumes the `tablemaster25://auth-callback` deep link, validates the returned session with
+     * Supabase and stores it. Never produces a signed-in state without a real access token.
+     */
+    suspend fun handleOAuthCallback(uri: String): Result<SupabaseSession>
+
     suspend fun joinOrCreateQuickMatch(mode: String, skillTier: Int): Result<QuickMatchResponse>
     suspend fun createPrivateRoom(mode: String = "FRIEND_1V1"): Result<QuickMatchResponse>
     suspend fun joinRoomByCode(roomCode: String): Result<QuickMatchResponse>
