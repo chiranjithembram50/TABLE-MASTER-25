@@ -54,17 +54,30 @@ The Supabase **Project URL** and **anon public key** are injected at build time:
 `SUPABASE_URL` / `SUPABASE_ANON_KEY` secrets into Gradle, which writes them into `BuildConfig`. The APK
 connects automatically on launch, restores the persisted session (refreshing the token when expired) and
 verifies the account role against the backend. **Players never see or enter a backend URL / API key.**
-The CI workflow fails if the values are missing, and Gradle refuses to build with a `service_role` / secret key.
+The CI workflow fails if the values are missing, if the URL is not a plain project root, or if GoTrue (`/auth/v1/health`) does not answer from the runner; Gradle refuses to build with a `service_role` / secret key.
 
-### Role-based access
+### Player entry flow (original experience, restored)
+Open the app → **enter / pick a player name** (first run only) → **player dashboard** → play. Progress, XP,
+coins, achievements and leaderboards are stored locally and sync to the cloud account when one is signed in.
+There is **no login gate**: nobody is asked for e-mail/password at launch, and players never see a Supabase
+URL, API key or "apply backend config" field. The optional cloud account (for online multiplayer, global
+leaderboards and cross-device sync) lives under **Profile & Settings → Cloud Account & Sync** — Sign In /
+Sign Up / Reset Password / Sync Now / Logout, exactly as before.
+
+### Admin Portal (inside the app, discreet entry)
+**Profile & Settings → Admin Portal (authorized administrators)** (small text link at the bottom of Settings).
+That screen is the *only* place that asks for e-mail/password; signing in there does not change the player
+flow. The backend verifies the role (`is_current_user_admin()`); only then is the **Admin Dashboard** shown.
+
 | Account | After launch sees |
 | --- | --- |
-| Not signed in | Log In / Register screen (then first-run onboarding) |
-| Player (`role = player`) | Player dashboard only — no admin tile, no admin screens, no backend configuration |
-| Admin (`role = admin`, verified by the `is_current_user_admin()` RPC) | Player dashboard **plus** Admin Panel: Database Monitoring (15 metrics), User Management, Game Management, Admin Reports, Admin Settings (incl. emergency backend override for that device) |
+| Player (no cloud account) | Player name entry → player dashboard. No admin entry beyond the discreet link, which only leads to the admin sign-in / *admin access only* screen |
+| Player (`role = player`, signed in) | Player dashboard + Cloud Account & Sync. Admin Portal link shows *Not an admin account* |
+| Admin (`role = admin`, verified by the `is_current_user_admin()` RPC) | Player dashboard **plus** Admin Portal → Admin Dashboard: Database Monitoring (15 metrics), User Management, Player Management, Game Management, Admin Reports, Admin Settings (backend connection status + emergency backend override for that device) |
 
-Admin routes render an *Admin access only* screen unless the backend confirmed the role in the current
-session, and every admin RPC is additionally guarded server-side (SECURITY DEFINER + role check).
+Every admin route renders an *Admin access only* screen unless the backend confirmed the role in the current
+session (the player name or any local setting can never grant admin), and every admin RPC is additionally
+guarded server-side (SECURITY DEFINER + role check, RLS).
 
 ### Database security audit (reproducible)
 `python3 supabase/audit/run_local_rls_audit.py` spins up a throw-away local PostgreSQL (`pip install pgserver`),
@@ -79,7 +92,7 @@ Configure these in **GitHub Repository → Settings → Secrets and variables �
 
 | Secret | Required For | Description |
 | --- | --- | --- |
-| `SUPABASE_URL` | Online Auth & Multiplayer | Supabase Project URL (`https://<ref>.supabase.co`) |
+| `SUPABASE_URL` | Online Auth & Multiplayer | Supabase **Project root URL** — exactly `https://<ref>.supabase.co`, with **no** trailing slash and **no** `/rest/v1`, `/auth/v1` or other path (the app appends those itself; Gradle strips a pasted path with a warning, CI rejects a non-root URL) |
 | `SUPABASE_ANON_KEY` | Online Auth & Multiplayer | Supabase public `anon` key (**never** use `service_role`) |
 | `KEYSTORE_BASE64` | Signed Release APK | Base64-encoded `.jks` keystore |
 | `KEYSTORE_PASSWORD` | Signed Release APK | Keystore password |
@@ -93,6 +106,7 @@ Configure these in **GitHub Repository → Settings → Secrets and variables �
 - **`.github/workflows/android-build.yml`**: Runs unit tests (`testDebugUnitTest`), builds `app-debug.apk`, **verifies the Supabase URL / anon key were baked into `BuildConfig`**, validates the APK and uploads it as artifact `TABLE-MASTER-25-Debug-APK` on every push/PR to `main`, `develop` and `fix/**` (also manual dispatch); builds a signed release APK too if signing secrets exist.
 - **`.github/workflows/android-release.yml`**: Dedicated signed release APK workflow triggered by version tags (`v*.*.*`) or manual dispatch.
 - **Troubleshooting**:
-  - *App shows "This build is missing the backend configuration"*: the APK was built without the secrets. Add `SUPABASE_URL` & `SUPABASE_ANON_KEY` in GitHub Secrets, re-run **Android Debug & CI Build** and reinstall the new APK. (There is intentionally no in-app field for players; a verified admin may set a per-device emergency override under **Admin Panel → Admin Settings**.)
+  - *App shows "This build is missing the backend configuration"*: the APK was built without the secrets. Add `SUPABASE_URL` & `SUPABASE_ANON_KEY` in GitHub Secrets, re-run **Android Debug & CI Build** and reinstall the new APK. (There is intentionally no in-app field for players; a verified admin may set a per-device emergency override under **Profile & Settings → Admin Portal → Admin Settings**.)
+  - *"Invalid path specified in request URL" on sign-in*: the `SUPABASE_URL` secret contained an API path (e.g. `…/rest/v1`) or trailing slash, so `/auth/v1/token` was appended to it twice. Fix the secret to the plain project root `https://<ref>.supabase.co` and rebuild — current builds normalise the URL themselves and the CI live-probe (`GET /auth/v1/health`) catches this before an APK is published. Logcat tag `SupabaseClient` shows the failing endpoint **path** only (never keys or tokens).
   - *Admin tile missing for an admin account*: run `UPDATE public.users SET role = 'admin' WHERE email = 'your-admin-email';` in the Supabase SQL Editor, then re-open the app (role is verified from the backend on every launch).
   - *Math To Unlock doesn't trigger on Xiaomi/Samsung*: Ensure both **Usage Access** and **Display Over Other Apps** are granted, and set Battery optimization to **Unrestricted**.

@@ -9,28 +9,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Role-based navigation decision table:
- *   start → CHECKING (loading) → no session → AUTH → signed in → ONBOARDING/DASHBOARD
- * Admin access is granted only when the backend verified the role in this session.
+ * ORIGINAL player entry flow (restored from git history) — no login gate:
+ *   start → LOADING (local profile + background session restore) → ONBOARDING | DASHBOARD
+ * Admin access is granted only when the backend verified the role in this session
+ * (checked exclusively inside the Admin Portal; the player name never grants admin).
  */
 class NavigationPolicyTest {
 
     @Test
-    fun signedOutUsersAlwaysLandOnLoginRegister() {
-        assertEquals(NavigationPolicy.Destination.AUTH, NavigationPolicy.destinationFor(AuthStatus.SIGNED_OUT, onboardingCompleted = false))
-        assertEquals(NavigationPolicy.Destination.AUTH, NavigationPolicy.destinationFor(AuthStatus.SIGNED_OUT, onboardingCompleted = true))
+    fun appAlwaysOpensOnPlayerEntryNeverOnLogin() {
+        // First run → Onboarding (player name); returning player → Dashboard. Never a login gate.
+        assertEquals(NavigationPolicy.Destination.ONBOARDING, NavigationPolicy.destinationFor(ready = true, onboardingCompleted = false))
+        assertEquals(NavigationPolicy.Destination.DASHBOARD, NavigationPolicy.destinationFor(ready = true, onboardingCompleted = true))
     }
 
     @Test
-    fun signedInUsersGoToOnboardingFirstThenDashboard() {
-        assertEquals(NavigationPolicy.Destination.ONBOARDING, NavigationPolicy.destinationFor(AuthStatus.SIGNED_IN, onboardingCompleted = false))
-        assertEquals(NavigationPolicy.Destination.DASHBOARD, NavigationPolicy.destinationFor(AuthStatus.SIGNED_IN, onboardingCompleted = true))
-    }
-
-    @Test
-    fun checkingShowsLoadingScreen() {
-        assertEquals(NavigationPolicy.Destination.LOADING, NavigationPolicy.destinationFor(AuthStatus.CHECKING, onboardingCompleted = false))
-        assertEquals(NavigationPolicy.Destination.LOADING, NavigationPolicy.destinationFor(AuthStatus.CHECKING, onboardingCompleted = true))
+    fun loadingUntilLocalProfileAndSessionCheckFinished() {
+        assertEquals(NavigationPolicy.Destination.LOADING, NavigationPolicy.destinationFor(ready = false, onboardingCompleted = false))
+        assertEquals(NavigationPolicy.Destination.LOADING, NavigationPolicy.destinationFor(ready = false, onboardingCompleted = true))
     }
 
     @Test

@@ -1,12 +1,13 @@
 package com.tablemaster25.app.ui
 
-/** Coarse authentication status used for role-based navigation. */
+/** Coarse authentication status of the OPTIONAL cloud account (never blocks the player entry). */
 enum class AuthStatus { CHECKING, SIGNED_OUT, SIGNED_IN }
 
 /**
- * Snapshot of the signed-in account. [isAdmin] is only ever set from the backend
- * RPC `is_current_user_admin()` (migration 005) — never from local storage — and
- * only counts when [roleVerified] is true, i.e. the check succeeded in this session.
+ * Snapshot of the cloud account. [isAdmin] is only ever set from the backend RPC
+ * `is_current_user_admin()` (migration 005) — never from local storage, never from the
+ * player name — and only counts when [roleVerified] is true, i.e. the check succeeded in
+ * this session.
  */
 data class AuthState(
     val status: AuthStatus = AuthStatus.CHECKING,
@@ -25,20 +26,25 @@ data class AuthState(
 }
 
 /**
- * Pure, unit-tested decision table for the application flow:
+ * Pure, unit-tested decision table for the ORIGINAL player entry flow (restored from the
+ * pre-change implementation):
  *
- *   start → init Supabase → session? ─ no → LOGIN / REGISTER
- *                                 └ yes → verify backend role ─ admin → ADMIN-capable dashboard
- *                                                                     └ player → player dashboard
+ *   start → restore local player profile (+ cloud session in the background)
+ *        → first run  → WELCOME / PLAYER NAME (Onboarding)
+ *        → returning  → PLAYER DASHBOARD
+ *
+ * Cloud authentication is optional for players (Profile & Settings → Cloud Account) and is
+ * only *required* inside the Admin Portal, where the backend-verified role decides access.
  */
 object NavigationPolicy {
 
-    enum class Destination { LOADING, AUTH, ONBOARDING, DASHBOARD }
+    enum class Destination { LOADING, ONBOARDING, DASHBOARD }
 
-    fun destinationFor(status: AuthStatus, onboardingCompleted: Boolean): Destination = when (status) {
-        AuthStatus.CHECKING -> Destination.LOADING
-        AuthStatus.SIGNED_OUT -> Destination.AUTH
-        AuthStatus.SIGNED_IN -> if (onboardingCompleted) Destination.DASHBOARD else Destination.ONBOARDING
+    /** [ready] = local profile loaded and the background session check finished. */
+    fun destinationFor(ready: Boolean, onboardingCompleted: Boolean): Destination = when {
+        !ready -> Destination.LOADING
+        onboardingCompleted -> Destination.DASHBOARD
+        else -> Destination.ONBOARDING
     }
 
     /** Admin navigation/tiles/screens are shown only to backend-verified admins. */
@@ -46,7 +52,7 @@ object NavigationPolicy {
 
     /** Human readable reason shown on the Access-Denied screen. */
     fun adminDenialReason(auth: AuthState): String = when {
-        auth.status == AuthStatus.SIGNED_OUT -> "Sign in with an authorized admin account to open the admin panel."
+        auth.status == AuthStatus.SIGNED_OUT -> "Sign in inside the Admin Portal with an authorized admin account."
         auth.status == AuthStatus.SIGNED_IN && !auth.roleVerified -> "Admin role could not be verified with the backend. Check your connection and retry."
         else -> "This account does not have the admin role. Admin features are restricted to authorized administrators."
     }

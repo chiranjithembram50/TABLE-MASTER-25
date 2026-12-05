@@ -37,7 +37,6 @@ import com.tablemaster25.app.ui.components.*
 
 sealed class AppRoute(val route: String) {
     data object Loading : AppRoute("loading")
-    data object Auth : AppRoute("auth")
     data object Onboarding : AppRoute("onboarding")
     data object Dashboard : AppRoute("dashboard")
     data object LearnTables : AppRoute("learn_tables")
@@ -51,9 +50,11 @@ sealed class AppRoute(val route: String) {
     data object MyProgress : AppRoute("my_progress")
     data object AchievementsShop : AppRoute("achievements_shop")
     data object ProfileSettings : AppRoute("profile_settings")
+    data object AdminPortal : AppRoute("admin_portal")
     data object AdminDashboard : AppRoute("admin_dashboard")
     data object AdminMonitoring : AppRoute("admin_monitoring")
     data object AdminUsers : AppRoute("admin_users")
+    data object AdminPlayers : AppRoute("admin_players")
     data object AdminGames : AppRoute("admin_games")
     data object AdminReports : AppRoute("admin_reports")
     data object AdminSettings : AppRoute("admin_settings")

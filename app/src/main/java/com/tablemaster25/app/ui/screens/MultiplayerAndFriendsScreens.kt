@@ -36,7 +36,7 @@ fun OnlineCompetitionScreen(
     state: MainUiState,
     vm: AppViewModel,
     initialRoomCode: String = "",
-    onOpenAuth: () -> Unit,
+    onOpenSettings: () -> Unit,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -46,7 +46,7 @@ fun OnlineCompetitionScreen(
     var statusMsg by remember {
         mutableStateOf(
             if (isReadyOnline) "Connected to TABLE MASTER 25 online! Pick Quick Match, 1v1, Group Battle, or AI Practice."
-            else "Not signed in or server unreachable. Log in to your account for live multiplayer — or train in clearly labeled AI Practice mode below!"
+            else "Online play needs a cloud account: sign in once in Profile & Settings → Cloud Account. Meanwhile, train in clearly labeled AI Practice mode below!"
         )
     }
     var activeRoom by remember { mutableStateOf<QuickMatchResponse?>(null) }
@@ -149,12 +149,12 @@ fun OnlineCompetitionScreen(
                 MathyBanner(statusMsg, if (isReadyOnline) MathyMood.CELEBRATE else MathyMood.THINKING, state.profile.robotSkinId)
             }
 
-            // Only accounts without a session are sent to the login gate; a signed-in player who is
-            // simply offline keeps the clearly labeled AI practice mode instead.
+            // Same behaviour as before the change: online play is optional and the cloud account
+            // (email/password) is created in Profile & Settings — never forced at app start.
             if (!supabase.isSignedIn()) {
                 item {
-                    OutlinedButton(onClick = onOpenAuth, modifier = Modifier.fillMaxWidth()) {
-                        Text("Log In / Register to Play Online")
+                    OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
+                        Text("Sign In for Online Play (Profile & Settings)")
                     }
                 }
             }

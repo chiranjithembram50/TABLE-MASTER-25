@@ -76,8 +76,9 @@ jobs:
           echo "Inspecting $BC"
           # Print only masked evidence — never echo the anon key itself.
           grep -E 'SUPABASE_URL|SUPABASE_ANON_KEY' "$BC" | sed -E 's/(SUPABASE_ANON_KEY = ")[^"]{6}[^"]*"/\1******"/'
-          if ! grep -Eq 'SUPABASE_URL = "https://[^"]+"' "$BC"; then
-            echo "::error::BuildConfig.SUPABASE_URL is empty or not an https URL. Check the SUPABASE_URL repository secret."
+          # Must be the PROJECT ROOT: https://<host> with NO path (/rest/v1, /auth/v1 … would be appended twice).
+          if ! grep -Eq 'SUPABASE_URL = "https://[^/"]+"' "$BC"; then
+            echo "::error::BuildConfig.SUPABASE_URL must be the plain project root (https://<ref>.supabase.co, no path). Check the SUPABASE_URL repository secret."
             exit 1
           fi
           if grep -Eq 'SUPABASE_ANON_KEY = ""' "$BC"; then
@@ -89,6 +90,49 @@ jobs:
             exit 1
           fi
           echo "Supabase URL & anon key are baked into BuildConfig: OK"
+
+      - name: Live-check Supabase project (auth health, token endpoint, REST)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::notice::Supabase secrets not available for this run; live probe skipped."
+            exit 0
+          fi
+          # Normalise exactly like Gradle / the app: project root only (never log the key).
+          BASE="$(printf '%s' "$SUPABASE_URL" | sed -E 's#/(rest|auth|storage|realtime|functions)/v1/?$##; s#/$##')"
+          echo "Project root: $BASE"
+          case "$BASE" in
+            https://*) ;;
+            *) echo "::error::SUPABASE_URL must start with https://"; exit 1 ;;
+          esac
+
+          # 1) GoTrue health — proves base URL + /auth/v1 path construction (expect HTTP 200)
+          HEALTH_CODE=$(curl -sS -o /tmp/health.json -w '%{http_code}' -H "apikey: $SUPABASE_ANON_KEY" "$BASE/auth/v1/health" || echo 000)
+          echo "GET /auth/v1/health -> HTTP $HEALTH_CODE $(head -c 160 /tmp/health.json 2>/dev/null)"
+          if [ "$HEALTH_CODE" != "200" ]; then
+            echo "::error::Supabase Auth health check failed (HTTP $HEALTH_CODE). SUPABASE_URL must be the plain project root URL (https://<ref>.supabase.co) without /rest/v1, /auth/v1 or any other path."
+            exit 1
+          fi
+
+          # 2) Password-grant endpoint must answer as an AUTH service (wrong creds => 400/401/403), never a routing error
+          TOKEN_CODE=$(curl -sS -o /tmp/token.json -w '%{http_code}' -H "apikey: $SUPABASE_ANON_KEY" -H "Content-Type: application/json" \
+            -d '{"email":"ci-probe@invalid.local","password":"invalid-password"}' "$BASE/auth/v1/token?grant_type=password" || echo 000)
+          echo "POST /auth/v1/token?grant_type=password (invalid creds) -> HTTP $TOKEN_CODE $(head -c 160 /tmp/token.json 2>/dev/null)"
+          case "$TOKEN_CODE" in
+            400|401|403) ;;
+            *) echo "::error::Unexpected response from /auth/v1/token (HTTP $TOKEN_CODE). Expected an auth rejection (400/401/403), got a routing/transport error instead."; exit 1 ;;
+          esac
+          if grep -qiE 'invalid path|no Route matched' /tmp/token.json 2>/dev/null; then
+            echo "::error::Supabase gateway rejected the auth path — the base URL is not the project root."
+            exit 1
+          fi
+
+          # 3) REST reachability (informational — RLS means anon sees nothing)
+          REST_CODE=$(curl -sS -o /tmp/rest.json -w '%{http_code}' -H "apikey: $SUPABASE_ANON_KEY" "$BASE/rest/v1/leaderboard?select=user_id&limit=1" || echo 000)
+          echo "GET /rest/v1/leaderboard (anon key, RLS) -> HTTP $REST_CODE $(head -c 160 /tmp/rest.json 2>/dev/null)"
+          echo "Live Supabase probe: OK"
 
       - name: Validate Debug APK
         run: |

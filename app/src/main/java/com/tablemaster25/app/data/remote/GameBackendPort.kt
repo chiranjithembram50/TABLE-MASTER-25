@@ -45,6 +45,9 @@ interface GameBackendPort {
     fun clearAdminBackendOverride()
 
     suspend fun restoreSession(): SessionRestoreResult
+
+    /** Live `GET /auth/v1/health` probe (no account needed); returns the raw health JSON on success. */
+    suspend fun backendHealthCheck(): Result<String>
     fun isSignedIn(): Boolean
     fun getUserId(): String
     fun getUserEmail(): String

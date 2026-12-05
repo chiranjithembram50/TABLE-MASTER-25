@@ -152,9 +152,11 @@ class SessionRestoreTest {
         client.clearAdminBackendOverride()
         assertFalse("hasStoredAdminBackendOverride", client.hasStoredAdminBackendOverride())
         assertFalse("usesAdminBackendOverride", client.usesAdminBackendOverride)
+        // Build-time URL is always reduced to the project root (scheme://host), exactly like Gradle does.
         assertEquals(
-            com.tablemaster25.app.BuildConfig.SUPABASE_URL.trim().trimEnd('/'),
+            com.tablemaster25.app.data.remote.SupabaseEndpoints.normalizeProjectUrl(com.tablemaster25.app.BuildConfig.SUPABASE_URL),
             client.activeUrl
         )
+        assertEquals("project root must not carry an API path", false, client.activeUrl.endsWith("/rest/v1") || client.activeUrl.endsWith("/auth/v1"))
     }
 }

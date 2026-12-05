@@ -1,3 +1,4 @@
+import java.net.URI
 import java.util.Base64
 import java.util.Properties
 
@@ -22,6 +23,37 @@ fun configValue(key: String): String {
     return localProps.getProperty(key, "").trim()
 }
 
+// ---------------------------------------------------------------------------------------------
+// Supabase build-time configuration — resolved ONCE here and used by both BuildConfig and the
+// guard at the bottom of this file. Values come from the GitHub Actions secrets
+// SUPABASE_URL / SUPABASE_ANON_KEY (env) or from local.properties for local builds.
+//
+// ROOT CAUSE FIXED HERE: the app appends "/auth/v1/..." and "/rest/v1/..." to the configured
+// URL, so the secret MUST be the project root (https://<ref>.supabase.co). A URL that already
+// contained an API path (e.g. ".../rest/v1") produced requests like "/rest/v1/auth/v1/token",
+// which Supabase answers with "Invalid path specified in request URL". We normalise to the
+// project root and warn loudly so the secret can be corrected.
+// ---------------------------------------------------------------------------------------------
+val supabaseUrlRaw = configValue("SUPABASE_URL")
+val supabaseAnonKey = configValue("SUPABASE_ANON_KEY")
+
+fun projectRoot(raw: String): String {
+    if (raw.isBlank()) return ""
+    return runCatching {
+        val uri = URI(raw)
+        val root = "${uri.scheme}://${uri.rawAuthority}"
+        if (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") {
+            logger.warn("WARNING: SUPABASE_URL contained a path ('${uri.rawPath}'); using the project root '$root' instead. Please fix the secret to the plain project URL.")
+        }
+        if (!uri.rawQueryQuery.isNullOrEmpty()) {
+            logger.warn("WARNING: SUPABASE_URL contained a query string; ignored.")
+        }
+        root
+    }.getOrElse { raw.trimEnd('/') }
+}
+
+val supabaseUrl = projectRoot(supabaseUrlRaw)
+
 android {
     namespace = "com.tablemaster25.app"
     compileSdk = 35
@@ -36,10 +68,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
-        val supabaseUrl = configValue("SUPABASE_URL").replace("\"", "\\\"")
-        val supabaseAnonKey = configValue("SUPABASE_ANON_KEY").replace("\"", "\\\"")
-        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
-        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
+        buildConfigField("String", "SUPABASE_URL", "\"${supabaseUrl.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"${supabaseAnonKey.replace("\"", "\\\"")}\"")
     }
 
     signingConfigs {
@@ -90,6 +120,8 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // android.util.Log etc. return defaults in JVM unit tests instead of throwing "not mocked".
+        unitTests.isReturnDefaultValues = true
     }
 
     packaging {
@@ -109,8 +141,8 @@ android {
 //    publishable key may be embedded in the APK.
 //  * Debug builds only warn, so unit tests and local development keep working.
 // ---------------------------------------------------------------------------------------------
-val supabaseUrlForCheck = configValue("SUPABASE_URL").trim()
-val supabaseAnonKeyForCheck = configValue("SUPABASE_ANON_KEY").trim()
+val supabaseUrlForCheck = supabaseUrl
+val supabaseAnonKeyForCheck = supabaseAnonKey
 
 fun jwtPayload(jwt: String): String? = runCatching {
     val segment = jwt.split(".").getOrNull(1) ?: return@runCatching null

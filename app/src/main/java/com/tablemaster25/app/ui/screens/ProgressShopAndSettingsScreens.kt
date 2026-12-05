@@ -243,18 +243,18 @@ fun AchievementsShopScreen(
 fun ProfileSettingsScreen(
     state: MainUiState,
     vm: AppViewModel,
-    onOpenAdminDashboard: () -> Unit = {},
-    onOpenAuth: () -> Unit = {},
+    onOpenAdminPortal: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val auth by vm.authState.collectAsState()
     val backendConfigured = vm.repo.backend.isConfigured
-    // Admin entry points are rendered only for backend-verified admins.
-    val showAdmin = NavigationPolicy.canAccessAdmin(auth)
 
     var displayName by remember(state.profile.displayName) { mutableStateOf(state.profile.displayName) }
+    // Cloud account fields (OPTIONAL — exactly as in the original Profile & Settings design).
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
     var egressWarnMb by remember(state.settings.egressWarningMb) { mutableStateOf(state.settings.egressWarningMb.toString()) }
@@ -270,7 +270,7 @@ fun ProfileSettingsScreen(
         auth.status == AuthStatus.CHECKING -> "Restoring your account session…"
         auth.status == AuthStatus.SIGNED_IN && auth.email.isNotBlank() -> "Signed in as ${auth.email}"
         auth.status == AuthStatus.SIGNED_IN -> "Signed in"
-        else -> "Not signed in — log in or create an account to play online and sync progress."
+        else -> "Local Offline Mode — playing works without an account. Sign in below only for online multiplayer, leaderboards & cloud sync."
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -313,45 +313,78 @@ fun ProfileSettingsScreen(
                                 color = if (statusIsError) Color(0xFFFF6B6B) else Color(0xFF06D6A0)
                             )
                         }
-                        if (auth.status == AuthStatus.SIGNED_OUT) {
+                        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Password") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
-                                onClick = onOpenAuth,
-                                enabled = backendConfigured,
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text(if (backendConfigured) "Log In / Register" else "Backend unavailable in this build") }
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(onClick = {
+                                enabled = backendConfigured && !auth.busy,
+                                onClick = {
                                     scope.launch {
-                                        vm.repo.syncProgressWithSupabase()
-                                            .onSuccess { statusMessage = it; statusIsError = false }
-                                            .onFailure { statusMessage = it.message ?: "Sync error"; statusIsError = true }
+                                        vm.repo.supabase.signIn(email, password)
+                                            .onSuccess {
+                                                vm.repo.updateAuthState(email, true)
+                                                vm.verifyRole()
+                                                statusMessage = "Signed in as $email"; statusIsError = false
+                                                password = ""
+                                            }
+                                            .onFailure { statusMessage = it.message ?: "Login failed"; statusIsError = true }
                                     }
-                                }, modifier = Modifier.weight(1f)) { Text("Sync Now") }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Sign In") }
 
-                                OutlinedButton(onClick = {
+                            OutlinedButton(
+                                enabled = backendConfigured && !auth.busy,
+                                onClick = {
+                                    scope.launch {
+                                        vm.repo.supabase.signUp(email, password)
+                                            .onSuccess { session ->
+                                                if (session.accessToken.isBlank()) {
+                                                    statusMessage = "Account created for $email — open the confirmation email, then Sign In."
+                                                } else {
+                                                    vm.repo.updateAuthState(email, true)
+                                                    vm.verifyRole()
+                                                    statusMessage = "Account created for $email!"
+                                                }
+                                                statusIsError = false
+                                                password = ""
+                                            }
+                                            .onFailure { statusMessage = it.message ?: "Sign up failed"; statusIsError = true }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Sign Up") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            TextButton(enabled = email.isNotBlank(), onClick = {
+                                scope.launch {
+                                    vm.repo.supabase.recoverPassword(email)
+                                        .onSuccess { statusMessage = "Password reset email sent to $email"; statusIsError = false }
+                                        .onFailure { statusMessage = it.message ?: "Reset failed"; statusIsError = true }
+                                }
+                            }) { Text("Reset Password") }
+
+                            TextButton(enabled = backendConfigured, onClick = {
+                                scope.launch {
+                                    vm.repo.syncProgressWithSupabase()
+                                        .onSuccess { statusMessage = it; statusIsError = false }
+                                        .onFailure { statusMessage = it.message ?: "Sync error"; statusIsError = true }
+                                }
+                            }) { Text("Sync Now") }
+
+                            if (vm.repo.supabase.isSignedIn()) {
+                                TextButton(onClick = {
                                     vm.signOut()
                                     statusMessage = "Signed out."
                                     statusIsError = false
-                                }, modifier = Modifier.weight(1f)) { Text("Logout", color = Color(0xFFFF6B6B)) }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Admin entry — backend-verified admins only
-            if (showAdmin) {
-                item {
-                    Card(
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.border(2.dp, Color(0xFFE11D48), RoundedCornerShape(20.dp))
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Admin Panel", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = Color(0xFFE11D48))
-                            Text("Admin role verified by the backend for ${auth.email}.", fontSize = 12.sp)
-                            Button(onClick = onOpenAdminDashboard, modifier = Modifier.fillMaxWidth()) {
-                                Text("Open Admin Dashboard")
+                                }) { Text("Logout", color = Color(0xFFFF6B6B)) }
                             }
                         }
                     }
@@ -446,6 +479,17 @@ fun ProfileSettingsScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // Discreet Admin Portal entry (administrators only — the backend verifies the role inside).
+            item {
+                TextButton(onClick = onOpenAdminPortal, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        if (NavigationPolicy.canAccessAdmin(auth)) "Admin Portal • signed in as ${auth.email}" else "Admin Portal (authorized administrators)",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

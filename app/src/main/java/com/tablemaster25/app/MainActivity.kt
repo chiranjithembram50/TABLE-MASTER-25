@@ -22,6 +22,7 @@ import androidx.navigation.compose.rememberNavController
 import com.tablemaster25.app.domain.model.GameModeId
 import com.tablemaster25.app.ui.AppViewModel
 import com.tablemaster25.app.ui.AuthState
+import com.tablemaster25.app.ui.AuthStatus
 import com.tablemaster25.app.ui.NavigationPolicy
 import com.tablemaster25.app.ui.components.ConfettiBurstOverlay
 import com.tablemaster25.app.ui.screens.*
@@ -74,15 +75,15 @@ class MainActivity : AppCompatActivity() {
                             composable(AppRoute.Loading.route) {
                                 LoadingScreen()
                             }
-                            composable(AppRoute.Auth.route) {
-                                AuthScreen(vm = viewModel)
-                            }
                             composable(AppRoute.Onboarding.route) {
                                 OnboardingScreen(
                                     vm = viewModel,
                                     onDone = {
+                                        // The policy effect also navigates once onboardingCompleted flips;
+                                        // launchSingleTop keeps this idempotent.
                                         navController.navigate(AppRoute.Dashboard.route) {
-                                            popUpTo(AppRoute.Onboarding.route) { inclusive = true }
+                                            popUpTo(0) { inclusive = true }
+                                            launchSingleTop = true
                                         }
                                     }
                                 )
@@ -139,7 +140,7 @@ class MainActivity : AppCompatActivity() {
                                     state = state,
                                     vm = viewModel,
                                     initialRoomCode = deepLinkRoomCode,
-                                    onOpenAuth = { navController.navigate(AppRoute.Auth.route) },
+                                    onOpenSettings = { navController.navigate(AppRoute.ProfileSettings.route) },
                                     onBack = { navController.popBackStack() }
                                 )
                             }
@@ -175,8 +176,18 @@ class MainActivity : AppCompatActivity() {
                                 ProfileSettingsScreen(
                                     state = state,
                                     vm = viewModel,
+                                    onOpenAdminPortal = { navController.navigate(AppRoute.AdminPortal.route) },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+
+                            // ---- Admin Portal: discreet entry (Profile & Settings) → admin sign-in → role check ----
+                            composable(AppRoute.AdminPortal.route) {
+                                AdminPortalScreen(
+                                    state = state,
+                                    auth = auth,
+                                    vm = viewModel,
                                     onOpenAdminDashboard = { navController.navigate(AppRoute.AdminDashboard.route) },
-                                    onOpenAuth = { navController.navigate(AppRoute.Auth.route) },
                                     onBack = { navController.popBackStack() }
                                 )
                             }
@@ -201,6 +212,15 @@ class MainActivity : AppCompatActivity() {
                             }
                             composable(AppRoute.AdminUsers.route) {
                                 AdminUsersScreen(
+                                    state = state,
+                                    auth = auth,
+                                    vm = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+
+                            composable(AppRoute.AdminPlayers.route) {
+                                AdminPlayersScreen(
                                     state = state,
                                     auth = auth,
                                     vm = viewModel,
@@ -238,18 +258,19 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // Role-based routing (NavigationPolicy is unit tested):
-                //   session? ─ no → Auth (Log In / Register)
-                //           └ yes → onboarding (first run) → Dashboard
-                // Admin routes are never chosen here; they are reachable only through
-                // UI that is rendered exclusively for backend-verified admins, and every
-                // admin screen additionally renders AccessDenied unless the role is verified.
+                // ORIGINAL player entry flow (restored; NavigationPolicy is unit tested):
+                //   start → load local player profile (+ restore cloud session in the background)
+                //        → first run → WELCOME / PLAYER NAME (Onboarding) → Dashboard
+                //        → returning → PLAYER DASHBOARD
+                // Cloud authentication is NEVER required to open the game. Admin routes are not
+                // chosen here: they are reached only through the Admin Portal (Profile & Settings)
+                // and every admin screen renders AccessDenied unless the backend verified the role.
                 val backStackEntry by navController.currentBackStackEntryAsState()
                 val currentRoute = backStackEntry?.destination?.route
-                LaunchedEffect(auth.status, state.profile.onboardingCompleted) {
-                    val targetRoute = when (NavigationPolicy.destinationFor(auth.status, state.profile.onboardingCompleted)) {
+                val ready = state.initialized && auth.status != AuthStatus.CHECKING
+                LaunchedEffect(ready, state.profile.onboardingCompleted) {
+                    val targetRoute = when (NavigationPolicy.destinationFor(ready, state.profile.onboardingCompleted)) {
                         NavigationPolicy.Destination.LOADING -> AppRoute.Loading.route
-                        NavigationPolicy.Destination.AUTH -> AppRoute.Auth.route
                         NavigationPolicy.Destination.ONBOARDING -> AppRoute.Onboarding.route
                         NavigationPolicy.Destination.DASHBOARD -> AppRoute.Dashboard.route
                     }

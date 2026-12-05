@@ -122,8 +122,9 @@ fun AdminDashboardScreen(
                 }
                 val tiles = listOf(
                     AdminTile("Database Monitoring", "15 live backend & provider metrics", Icons.Default.Dns, listOf(Color(0xFF0E7490), Color(0xFF22D3EE)), AppRoute.AdminMonitoring.route),
-                    AdminTile("User Management", "Search players, grant or revoke admin", Icons.Default.People, listOf(Color(0xFF9F1239), Color(0xFFFB7185)), AppRoute.AdminUsers.route),
-                    AdminTile("Game Management", "Per-table accuracy & recent matches", Icons.Default.SportsEsports, listOf(Color(0xFF7C3AED), Color(0xFFA78BFA)), AppRoute.AdminGames.route),
+                    AdminTile("User Management", "Accounts: search, grant or revoke admin", Icons.Default.People, listOf(Color(0xFF9F1239), Color(0xFFFB7185)), AppRoute.AdminUsers.route),
+                    AdminTile("Player Management", "Player profiles: level, XP, activity", Icons.Default.SportsEsports, listOf(Color(0xFF0F766E), Color(0xFF34D399)), AppRoute.AdminPlayers.route),
+                    AdminTile("Game Management", "Per-table accuracy & recent matches", Icons.Default.Assessment, listOf(Color(0xFF7C3AED), Color(0xFFA78BFA)), AppRoute.AdminGames.route),
                     AdminTile("Admin Reports", "Generate & share backend report", Icons.Default.Assessment, listOf(Color(0xFFB45309), Color(0xFFFBBF24)), AppRoute.AdminReports.route),
                     AdminTile("Admin Settings", "Backend status & emergency override", Icons.Default.AdminPanelSettings, listOf(Color(0xFF334155), Color(0xFF64748B)), AppRoute.AdminSettings.route)
                 )
@@ -264,6 +265,110 @@ fun AdminUsersScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * PLAYER MANAGEMENT — read-only view of the player dimension (profile + progress) of the same
+ * audited admin RPC `admin_list_users` (migration 006; admin-only via is_current_user_admin()).
+ * Account/role changes live in User Management; nothing here writes to the backend.
+ */
+@Composable
+fun AdminPlayersScreen(
+    state: MainUiState,
+    auth: AuthState,
+    vm: AppViewModel,
+    onBack: () -> Unit
+) {
+    AdminGate(auth = auth, onBack = onBack) {
+        val scope = rememberCoroutineScope()
+        val backend = vm.repo.backend
+        var search by remember { mutableStateOf("") }
+        var users by remember { mutableStateOf<List<AdminUserDto>>(emptyList()) }
+        var loading by remember { mutableStateOf(false) }
+        var message by remember { mutableStateOf<String?>(null) }
+        var sortByXp by remember { mutableStateOf(true) }
+
+        suspend fun load() {
+            loading = true
+            message = null
+            backend.adminListUsers(limit = 200, offset = 0, search = search)
+                .onSuccess { users = it }
+                .onFailure { message = it.message ?: "Failed to load players" }
+            loading = false
+        }
+
+        LaunchedEffect(Unit) { load() }
+
+        val sorted = remember(users, sortByXp) {
+            if (sortByXp) users.sortedByDescending { it.totalXp } else users.sortedByDescending { it.level }
+        }
+        val totalXp = users.sumOf { it.totalXp }
+        val totalQuestions = users.sumOf { it.totalQuestions }
+
+        Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            GameTopBar(
+                title = "Player Management",
+                onBack = onBack,
+                trailing = {
+                    IconButton(onClick = { scope.launch { load() } }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    }
+                }
+            )
+            Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    label = { Text("Search player name or code") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { scope.launch { load() } }, enabled = !loading) { Text("Search") }
+                    TextButton(onClick = { search = ""; scope.launch { load() } }) { Text("Show all") }
+                    TextButton(onClick = { sortByXp = !sortByXp }) { Text(if (sortByXp) "Sort: XP" else "Sort: Level") }
+                }
+                if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                message?.let { Text(it, color = Color(0xFFFF6B6B), fontSize = 12.sp) }
+                Text(
+                    "${users.size} player(s) • $totalXp XP • $totalQuestions questions answered (read-only)",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(sorted, key = { it.id }) { u ->
+                    Card(shape = RoundedCornerShape(16.dp)) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(u.displayName, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${u.playerCode}${if (u.email.isNotBlank()) " • ${u.email}" else ""}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text(
+                                    text = "Lv ${u.level}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF0F766E))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Text("${u.totalXp} XP • ${u.totalQuestions} questions", fontSize = 12.sp, color = Color(0xFF06D6A0), fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Last seen " + u.lastSeenAt.take(16).replace('T', ' ') + " • Joined " + u.createdAt.take(10),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

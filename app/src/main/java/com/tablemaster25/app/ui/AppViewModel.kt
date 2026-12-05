@@ -32,7 +32,9 @@ data class MainUiState(
     val settings: UserSettingsEntity = UserSettingsEntity(),
     val smartReport: SmartLearningReport = SmartLearningEngine.analyze(emptyList(), emptyList()),
     val bannerNotification: String? = null,
-    val confettiTrigger: Int = 0
+    val confettiTrigger: Int = 0,
+    /** True once every Room flow has emitted at least once (the combine below only produces values then). */
+    val initialized: Boolean = false
 )
 
 class AppViewModel(
@@ -109,7 +111,8 @@ class AppViewModel(
             settings = resolvedSettings,
             smartReport = SmartLearningEngine.analyze(tables, history),
             bannerNotification = banner,
-            confettiTrigger = confetti
+            confettiTrigger = confetti,
+            initialized = true
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MainUiState())
 
@@ -178,11 +181,12 @@ class AppViewModel(
             repo.updateAuthState(backend.getUserEmail(), true)
             val check = backend.isCurrentUserAdmin()
             val isAdmin = check.getOrDefault(false)
+            // A failed check simply leaves the role unverified (admin UI stays hidden); it is not
+            // an error for players, who never need the cloud account to play.
             _authState.value = _authState.value.copy(
                 isAdmin = isAdmin,
                 roleVerified = check.isSuccess,
-                busy = false,
-                error = if (check.isFailure) "Could not verify your role with the server. Admin features stay hidden until it succeeds." else null
+                busy = false
             )
             if (isAdmin && backend.hasStoredAdminBackendOverride()) {
                 // The emergency backend override is applied only after the backend confirmed admin.

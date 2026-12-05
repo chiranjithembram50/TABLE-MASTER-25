@@ -34,7 +34,7 @@ python supabase/loadtest/supabase_load_test.py --mode progressive
 
 ## 3. Configure GitHub Secrets (for Automatic APK Builds)
 In GitHub Repository → **Settings → Secrets and variables → Actions**, add:
-- `SUPABASE_URL` = `https://<project-ref>.supabase.co`
+- `SUPABASE_URL` = `https://<project-ref>.supabase.co` — the **project root only** (no trailing `/`, no `/rest/v1`, `/auth/v1` …). The client appends `/auth/v1/…` and `/rest/v1/…` itself; a URL that already contained such a path produced `Invalid path specified in request URL` on login. Gradle strips a pasted path (with a warning) and the CI workflow fails if the secret is not a plain root URL or if `GET /auth/v1/health` is unreachable.
 - `SUPABASE_ANON_KEY` = `<your-anon-public-key>`
 
 That is all — the APK reads both values from `BuildConfig` (injected by Gradle from the secrets) and connects automatically on launch. **Players are never asked for a URL or key.** The `Android Debug & CI Build` workflow fails if either secret is missing, and Gradle refuses to embed a `service_role` / secret key.
@@ -44,7 +44,8 @@ That is all — the APK reads both values from `BuildConfig` (injected by Gradle
   ```sql
   UPDATE public.users SET role = 'admin' WHERE email = 'your-admin-email@example.com';
   ```
-- The app verifies the role on every launch with the `is_current_user_admin()` RPC and shows the Admin Panel (Database Monitoring, User Management, Game Management, Admin Reports, Admin Settings) only to verified admins. Admin RPCs re-check the role server-side; players cannot change roles via REST (`UPDATE (role)` revoked).
+- **Players** open the app, enter a player name (first run) and land on the dashboard — no login screen, no URL/key fields. The cloud account is optional (Profile & Settings → Cloud Account & Sync).
+- **Admins** use the discreet **Profile & Settings → Admin Portal** link: admin sign-in happens only there, the role is verified with the `is_current_user_admin()` RPC, and only then is the Admin Dashboard shown (Database Monitoring, User Management, Player Management, Game Management, Admin Reports, Admin Settings). Admin RPCs re-check the role server-side; players cannot change roles via REST (`UPDATE (role)` revoked), and a player name never grants admin.
 - Verify after running migration 006:
   ```sql
   SELECT public.is_current_user_admin();                 -- true while logged in as admin

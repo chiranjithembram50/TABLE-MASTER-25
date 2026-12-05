@@ -106,14 +106,16 @@ class SupabaseClient(
     @Volatile
     private var adminOverrideActive = false
 
+    // Always the PROJECT ROOT (scheme://host[:port]); any pasted API path is stripped here too,
+    // so `/auth/v1/...` and `/rest/v1/...` are appended exactly once.
     private val buildUrl: String
-        get() = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
+        get() = SupabaseEndpoints.normalizeProjectUrl(BuildConfig.SUPABASE_URL)
 
     private val buildAnonKey: String
         get() = BuildConfig.SUPABASE_ANON_KEY.trim()
 
     private val storedOverrideUrl: String
-        get() = adminOverrideStore.getString("url", "").trim().trimEnd('/')
+        get() = SupabaseEndpoints.normalizeProjectUrl(adminOverrideStore.getString("url", ""))
 
     private val storedOverrideAnonKey: String
         get() = adminOverrideStore.getString("anon_key", "").trim()
@@ -134,9 +136,9 @@ class SupabaseClient(
         storedOverrideUrl.startsWith("http") && storedOverrideAnonKey.isNotBlank()
 
     override fun storeAdminBackendOverride(url: String, anonKey: String) {
-        val trimmedUrl = url.trim().trimEnd('/')
+        val trimmedUrl = SupabaseEndpoints.normalizeProjectUrl(url)
         val trimmedKey = anonKey.trim()
-        require(trimmedUrl.startsWith("http")) { "Backend URL must start with http:// or https://" }
+        require(SupabaseEndpoints.isPlausibleUrl(trimmedUrl)) { "Backend URL must start with http:// or https://" }
         require(trimmedKey.isNotBlank()) { "Anon public key must not be empty" }
         require(!trimmedKey.startsWith("sb_secret_")) { "Never store the Supabase secret / service_role key in the app" }
         adminOverrideStore.putString("url", trimmedUrl)
@@ -151,6 +153,10 @@ class SupabaseClient(
     override fun clearAdminBackendOverride() {
         adminOverrideStore.clear()
         adminOverrideActive = false
+    }
+
+    private fun recordHttpFailure(method: String, url: String, resp: Response, raw: String) {
+        BackendDiagnostics.record(method, url, resp.code, parseSupabaseError(raw, resp.code))
     }
 
     fun getAccessToken(): String = sessionStore.getString("access_token", "")
@@ -180,12 +186,13 @@ class SupabaseClient(
      * 4xx auth rejections invalidate the session; transport errors / 429 / 5xx keep it.
      */
     private fun refreshAccessToken(refreshToken: String): RefreshOutcome {
+        val refreshUrl = SupabaseEndpoints.auth(activeUrl, "token") + "?grant_type=refresh_token"
         return try {
             val body = buildJsonObject { put("refresh_token", refreshToken) }
                 .toString()
                 .toRequestBody("application/json".toMediaType())
             val req = Request.Builder()
-                .url("$activeUrl/auth/v1/token?grant_type=refresh_token")
+                .url(refreshUrl)
                 .addHeader("apikey", activeAnonKey)
                 .post(body)
                 .build()
@@ -195,17 +202,27 @@ class SupabaseClient(
                 when {
                     resp.isSuccessful -> {
                         val session = runCatching { json.decodeFromString<SupabaseSession>(raw) }.getOrNull()
-                        if (session == null || session.accessToken.isBlank()) RefreshOutcome.Rejected
-                        else RefreshOutcome.Success(session)
+                        if (session == null || session.accessToken.isBlank()) {
+                            recordHttpFailure("POST", refreshUrl, resp, raw)
+                            RefreshOutcome.Rejected
+                        } else RefreshOutcome.Success(session)
                     }
-                    resp.code == 400 || resp.code == 401 || resp.code == 403 -> RefreshOutcome.Rejected
-                    else -> RefreshOutcome.NetworkError
+                    resp.code == 400 || resp.code == 401 || resp.code == 403 -> {
+                        recordHttpFailure("POST", refreshUrl, resp, raw)
+                        RefreshOutcome.Rejected
+                    }
+                    else -> {
+                        recordHttpFailure("POST", refreshUrl, resp, raw)
+                        RefreshOutcome.NetworkError
+                    }
                 }
             }
         } catch (e: IOException) {
+            BackendDiagnostics.recordTransportFailure("POST", refreshUrl, e)
             RefreshOutcome.NetworkError
         } catch (e: IllegalArgumentException) {
             // Blank / malformed URL — backend not configured in this build.
+            BackendDiagnostics.recordTransportFailure("POST", "$activeUrl/auth/v1/token", e)
             RefreshOutcome.NetworkError
         }
     }
@@ -284,8 +301,9 @@ class SupabaseClient(
                 put("password", password)
             }.toString().toRequestBody("application/json".toMediaType())
 
+            val url = SupabaseEndpoints.auth(activeUrl, "signup")
             val req = Request.Builder()
-                .url("$activeUrl/auth/v1/signup")
+                .url(url)
                 .addHeader("apikey", activeAnonKey)
                 .post(body)
                 .build()
@@ -293,11 +311,16 @@ class SupabaseClient(
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
-                if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                if (!resp.isSuccessful) {
+                    recordHttpFailure("POST", url, resp, raw)
+                    error(parseSupabaseError(raw, resp.code))
+                }
                 val session = json.decodeFromString<SupabaseSession>(raw)
                 if (session.accessToken.isNotBlank()) saveSession(session)
                 session
             }
+        }.onFailure { err ->
+            if (err !is IllegalStateException) BackendDiagnostics.recordTransportFailure("POST", SupabaseEndpoints.auth(activeUrl, "signup"), err)
         }
     }
 
@@ -309,8 +332,9 @@ class SupabaseClient(
                 put("password", password)
             }.toString().toRequestBody("application/json".toMediaType())
 
+            val url = SupabaseEndpoints.auth(activeUrl, "token") + "?grant_type=password"
             val req = Request.Builder()
-                .url("$activeUrl/auth/v1/token?grant_type=password")
+                .url(url)
                 .addHeader("apikey", activeAnonKey)
                 .post(body)
                 .build()
@@ -319,14 +343,16 @@ class SupabaseClient(
                 val raw = resp.body?.string().orEmpty()
                 usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
                 if (!resp.isSuccessful) {
-                    val errMsg = parseSupabaseError(raw, resp.code)
+                    recordHttpFailure("POST", url, resp, raw)
                     recordTelemetryBestEffort("AUTH_FAIL", "signIn HTTP ${resp.code}")
-                    error(errMsg)
+                    error(parseSupabaseError(raw, resp.code))
                 }
                 val session = json.decodeFromString<SupabaseSession>(raw)
                 saveSession(session)
                 session
             }
+        }.onFailure { err ->
+            if (err !is IllegalStateException) BackendDiagnostics.recordTransportFailure("POST", SupabaseEndpoints.auth(activeUrl, "token"), err)
         }
     }
 
@@ -336,16 +362,47 @@ class SupabaseClient(
             val body = buildJsonObject { put("email", email.trim()) }
                 .toString()
                 .toRequestBody("application/json".toMediaType())
+            val url = SupabaseEndpoints.auth(activeUrl, "recover")
             val req = Request.Builder()
-                .url("$activeUrl/auth/v1/recover")
+                .url(url)
                 .addHeader("apikey", activeAnonKey)
                 .post(body)
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
-                if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                if (!resp.isSuccessful) {
+                    recordHttpFailure("POST", url, resp, raw)
+                    error(parseSupabaseError(raw, resp.code))
+                }
             }
+        }
+    }
+
+    /**
+     * Live connectivity probe against GoTrue (`GET /auth/v1/health`, no account needed).
+     * Returns the raw health body on success, e.g. {"date":"...","version":"v1.0.0"}.
+     */
+    override suspend fun backendHealthCheck(): Result<String> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase backend is not configured in this build."))
+        val url = SupabaseEndpoints.auth(activeUrl, "health")
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .addHeader("apikey", activeAnonKey)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall(raw.length.toLong())
+                if (!resp.isSuccessful) {
+                    recordHttpFailure("GET", url, resp, raw)
+                    error(parseSupabaseError(raw, resp.code))
+                }
+                raw
+            }
+        }.onFailure { err ->
+            if (err !is IllegalStateException) BackendDiagnostics.recordTransportFailure("GET", url, err)
         }
     }
 
@@ -532,7 +589,7 @@ class SupabaseClient(
                 put("status", "PENDING")
             }.toString()
             val req = Request.Builder()
-                .url("$activeUrl/rest/v1/friend_requests")
+                .url(SupabaseEndpoints.rest(activeUrl, "friend_requests"))
                 .addHeader("apikey", activeAnonKey)
                 .addHeader("Authorization", "Bearer ${getAccessToken()}")
                 .post(payload.toRequestBody("application/json".toMediaType()))
@@ -600,7 +657,7 @@ class SupabaseClient(
                 put("p_detail", detail.take(240))
             }.toString()
             val builder = Request.Builder()
-                .url("$activeUrl/rest/v1/rpc/log_telemetry_event")
+                .url(SupabaseEndpoints.rest(activeUrl, "rpc/log_telemetry_event"))
                 .addHeader("apikey", activeAnonKey)
                 .post(payload.toRequestBody("application/json".toMediaType()))
             val token = getAccessToken()
@@ -627,9 +684,7 @@ class SupabaseClient(
 
     private fun openWebSocket(roomId: String) {
         closeSocketOnly()
-        val wsUrl = activeUrl
-            .replace("https://", "wss://")
-            .replace("http://", "ws://") + "/realtime/v1/websocket?apikey=$activeAnonKey&vsn=1.0.0"
+        val wsUrl = SupabaseEndpoints.realtime(activeUrl) + "?apikey=$activeAnonKey&vsn=1.0.0"
 
         val request = Request.Builder().url(wsUrl).build()
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
@@ -724,10 +779,11 @@ class SupabaseClient(
             if (!isConfigured || !isSignedIn()) {
                 return@withContext Result.failure(IllegalStateException("Sign in with configured Supabase backend first."))
             }
+            val rpcUrl = SupabaseEndpoints.rest(activeUrl, "rpc/$fnName")
             runCatching {
                 val payload = bodyObj.toString()
                 val req = Request.Builder()
-                    .url("$activeUrl/rest/v1/rpc/$fnName")
+                    .url(rpcUrl)
                     .addHeader("apikey", activeAnonKey)
                     .addHeader("Authorization", "Bearer ${getAccessToken()}")
                     .post(payload.toRequestBody("application/json".toMediaType()))
@@ -735,10 +791,14 @@ class SupabaseClient(
                     val raw = resp.body?.string().orEmpty()
                     usageTracker.recordApiCall((payload.length + raw.length).toLong())
                     if (resp.code == 401) {
+                        recordHttpFailure("POST", rpcUrl, resp, raw)
                         clearSession()
                         error("Your session has expired. Please sign in again.")
                     }
-                    if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                    if (!resp.isSuccessful) {
+                        recordHttpFailure("POST", rpcUrl, resp, raw)
+                        error(parseSupabaseError(raw, resp.code))
+                    }
                     if (T::class == JsonObject::class && raw.isBlank()) {
                         @Suppress("UNCHECKED_CAST")
                         return@runCatching buildJsonObject {} as T
@@ -764,7 +824,10 @@ class SupabaseClient(
                 executeWithAuthRetry(builder).use { resp ->
                     val raw = resp.body?.string().orEmpty()
                     usageTracker.recordApiCall(raw.length.toLong())
-                    if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                    if (!resp.isSuccessful) {
+                        recordHttpFailure("GET", "$activeUrl$pathAndQuery", resp, raw)
+                        error(parseSupabaseError(raw, resp.code))
+                    }
                     json.decodeFromString<List<T>>(raw)
                 }
             }
