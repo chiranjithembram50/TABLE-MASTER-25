@@ -329,21 +329,73 @@ class SupabaseClient(
         }
     }
 
-    override suspend fun recoverPassword(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+    /**
+     * Requests a password recovery email.
+     *
+     * [redirectTo] is the HTTPS origin of the TABLE MASTER 25 verification website and is sent
+     * as the `redirect_to` request header, because GoTrue reads it with
+     * `r.Header.Get("redirect_to")` / `r.ParseForm()` and NOT from the JSON body. Supabase only
+     * honours values listed in Authentication -> URL Configuration -> Redirect URLs and otherwise
+     * falls back to the project Site URL, so both must point at the website.
+     *
+     * GoTrue answers `200 {}` even when the address has no account (to prevent user
+     * enumeration), so success here means "requested", never "account exists".
+     */
+    override suspend fun recoverPassword(email: String, redirectTo: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase backend is not configured."))
         runCatching {
             val body = buildJsonObject { put("email", email.trim()) }
                 .toString()
                 .toRequestBody("application/json".toMediaType())
-            val req = Request.Builder()
+            val builder = Request.Builder()
                 .url(SupabaseEndpoints.recover(activeUrl))
+                .addHeader("apikey", activeAnonKey)
+            val normalizedRedirect = AuthWebsite.normalize(redirectTo)
+            if (normalizedRedirect.isNotBlank()) builder.addHeader("redirect_to", normalizedRedirect)
+            httpClient.newCall(builder.post(body).build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
+                if (!resp.isSuccessful) {
+                    val errMsg = parseSupabaseError(raw, resp.code)
+                    recordTelemetryBestEffort("AUTH_FAIL", "recoverPassword HTTP ${resp.code}")
+                    error(errMsg)
+                }
+            }
+        }
+    }
+
+    /**
+     * Re-sends the account verification email from the verification-pending panel.
+     *
+     * `POST /auth/v1/resend` only accepts the types `signup`, `email_change`, `sms` and
+     * `phone_change`; a recovery email must go through [recoverPassword]. Supabase rate limits
+     * this endpoint (default 30 emails/hour) and answers `over_email_send_rate_limit`, which
+     * [AuthErrorMapper] turns into an understandable message.
+     */
+    override suspend fun resendVerificationEmail(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase backend is not configured."))
+        val trimmed = email.trim()
+        if (trimmed.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Enter the email address of your account first."))
+        }
+        runCatching {
+            val body = buildJsonObject {
+                put("type", "signup")
+                put("email", trimmed)
+            }.toString().toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url(SupabaseEndpoints.resend(activeUrl))
                 .addHeader("apikey", activeAnonKey)
                 .post(body)
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
-                if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                if (!resp.isSuccessful) {
+                    val errMsg = parseSupabaseError(raw, resp.code)
+                    recordTelemetryBestEffort("AUTH_FAIL", "resendVerificationEmail HTTP ${resp.code}")
+                    error(errMsg)
+                }
             }
         }
     }

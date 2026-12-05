@@ -10,7 +10,9 @@ import com.tablemaster25.app.TableMasterApp
 import com.tablemaster25.app.data.local.*
 import com.tablemaster25.app.data.remote.AuthErrorMapper
 import com.tablemaster25.app.data.remote.AuthValidator
+import com.tablemaster25.app.data.remote.AuthWebsite
 import com.tablemaster25.app.data.remote.GameBackendPort
+import com.tablemaster25.app.data.remote.OAuthCallbackParser
 import com.tablemaster25.app.data.remote.OAuthProviders
 import com.tablemaster25.app.data.remote.OAuthProviderStatus
 import com.tablemaster25.app.data.repository.AnswerRecordResult
@@ -50,6 +52,12 @@ data class CloudAuthState(
     val emailVerificationRequired: Boolean = false,
     /** True only after Supabase really created the account / returned a session. */
     val registrationSucceeded: Boolean = false,
+    /**
+     * True when the TABLE MASTER 25 verification website reported (token-free deep link) or
+     * Supabase confirmed that the address is verified. Never grants a session by itself: the
+     * player still signs in with their password.
+     */
+    val emailVerified: Boolean = false,
     /** Provider availability probed against the real Supabase Auth endpoint. */
     val googleStatus: OAuthProviderStatus? = null,
     val facebookStatus: OAuthProviderStatus? = null
@@ -58,6 +66,8 @@ data class CloudAuthState(
         get() = when {
             signedIn && email.isNotBlank() -> "Signed in as $email"
             signedIn -> "Signed in to Supabase"
+            emailVerified -> "Email verified — Sign In to activate cloud sync"
+            emailVerificationRequired && email.isNotBlank() -> "Waiting for email verification — $email"
             configured -> "Supabase configured — sign in or create an account (optional)"
             else -> "Local Offline Mode (add a Supabase URL & Anon Key below for online multiplayer)"
         }
@@ -192,7 +202,14 @@ class AppViewModel(
             it.copy(
                 configured = backend.isConfigured,
                 signedIn = signedIn,
-                email = if (signedIn) backend.getUserEmail() else "",
+                // While a verification is pending the address is kept, so the
+                // "Resend Verification Email" button knows where to send and the
+                // player does not have to type it again.
+                email = when {
+                    signedIn -> backend.getUserEmail()
+                    it.emailVerificationRequired || it.emailVerified -> it.email
+                    else -> ""
+                },
                 adminVerified = if (signedIn) it.adminVerified else false
             )
         }
@@ -294,6 +311,7 @@ class AppViewModel(
                 urlError = null,
                 keyError = null,
                 emailVerificationRequired = false,
+                emailVerified = false,
                 registrationSucceeded = false
             )
         }
@@ -466,6 +484,99 @@ class AppViewModel(
             }
     }
 
+    /**
+     * Re-sends the account verification email while the player waits.
+     *
+     * Supabase rate limits email sends, so a refusal is reported honestly instead of being
+     * swallowed. The address defaults to the one that was just registered.
+     */
+    fun resendVerificationEmail(email: String = _cloudAuth.value.email) =
+        runAuthAction("Resend Verification Email") { backend ->
+            val target = email.trim()
+            val emailError = AuthValidator.validateEmail(target)
+            _cloudAuth.update { it.copy(emailError = emailError) }
+            if (emailError != null) {
+                _cloudAuth.update {
+                    it.copy(error = "Enter the email address you registered with first.")
+                }
+                return@runAuthAction
+            }
+            backend.resendVerificationEmail(target)
+                .onSuccess {
+                    _cloudAuth.update {
+                        it.copy(
+                            emailVerificationRequired = true,
+                            email = target,
+                            message = "A new verification email is on its way to $target. Earlier links stop " +
+                                "working, so open the newest email."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _cloudAuth.update {
+                        it.copy(
+                            emailVerificationRequired = true,
+                            email = target,
+                            error = AuthErrorMapper.friendly(err.message)
+                        )
+                    }
+                }
+        }
+
+    /**
+     * Routes any `tablemaster25://auth-callback` deep link.
+     *
+     * Three distinct cases, handled separately so that a password recovery never looks like a
+     * sign-in and a token-free notice never creates a session:
+     *  - tokens or a PKCE code  -> the existing OAuth/sign-in path (validated with Supabase),
+     *  - `verified=1`           -> the website confirmed the address: report it, ask to Sign In,
+     *  - `completed=1`          -> the website changed the password: report it, ask to Sign In,
+     *  - an error               -> translated into player wording.
+     */
+    fun handleAuthCallback(uri: String) {
+        val callback = OAuthCallbackParser.parse(uri)
+        if (!callback.isCallback) return
+
+        when {
+            callback.hasTokens || callback.hasCode -> handleOAuthCallback(uri)
+
+            callback.isVerificationNotice -> _cloudAuth.update {
+                it.copy(
+                    emailVerified = true,
+                    emailVerificationRequired = false,
+                    registrationSucceeded = true,
+                    busy = false,
+                    busyLabel = "",
+                    error = null,
+                    message = "EMAIL VERIFIED SUCCESSFULLY. Your TABLE MASTER 25 account is now ready - " +
+                        "tap Sign In and enter your password to activate cloud sync."
+                )
+            }
+
+            callback.isPasswordResetNotice -> _cloudAuth.update {
+                it.copy(
+                    emailVerified = true,
+                    emailVerificationRequired = false,
+                    busy = false,
+                    busyLabel = "",
+                    error = null,
+                    message = "PASSWORD CHANGED SUCCESSFULLY. Tap Sign In and use your new password."
+                )
+            }
+
+            callback.hasError -> _cloudAuth.update {
+                it.copy(
+                    busy = false,
+                    busyLabel = "",
+                    emailVerified = false,
+                    error = AuthErrorMapper.friendly(
+                        callback.errorDescription.ifBlank { callback.errorCode.ifBlank { callback.error } }
+                    )
+                )
+            }
+        }
+    }
+
     fun requestPasswordReset(email: String) = runAuthAction("Reset Password") { backend ->
         val emailError = AuthValidator.validateEmail(email)
         _cloudAuth.update { it.copy(emailError = emailError) }
@@ -473,12 +584,16 @@ class AppViewModel(
             _cloudAuth.update { it.copy(error = "Enter the email address of your cloud account first.") }
             return@runAuthAction
         }
-        backend.recoverPassword(email.trim())
+        val website = AuthWebsite.recoveryRedirectTo()
+        backend.recoverPassword(email.trim(), website)
             .onSuccess {
                 _cloudAuth.update {
                     it.copy(
-                        message = "Password reset link sent to ${email.trim()}. Open the link in the email " +
-                            "to choose a new password, then Sign In."
+                        // GoTrue answers 200 even for unknown addresses, so this says
+                        // "requested" and never claims the account exists.
+                        message = "If ${email.trim()} has a TABLE MASTER 25 account, a password reset email " +
+                            "is on its way. Open the RESET MY PASSWORD button in that email, choose a new " +
+                            "password on the TABLE MASTER 25 page, then Sign In here."
                     )
                 }
             }

@@ -61,7 +61,12 @@
                     android:host="room"
                     android:scheme="tablemaster25" />
             </intent-filter>
-            <!-- Supabase Auth OAuth callback (Google / Facebook / magic link).
+            <!-- Supabase Auth OAuth callback (Google / Facebook / magic link) AND the
+                 token-free notices sent by the custom account-verification website
+                 (web/): tablemaster25://auth-callback?type=signup&verified=1 and
+                 tablemaster25://auth-callback?type=recovery&completed=1.
+                 BROWSABLE + DEFAULT are required so the link works when tapped from an
+                 email or a browser while the app is closed, running, or in the background.
                  Must also be listed in Supabase Dashboard -> Authentication ->
                  URL Configuration -> Redirect URLs. -->
             <intent-filter>

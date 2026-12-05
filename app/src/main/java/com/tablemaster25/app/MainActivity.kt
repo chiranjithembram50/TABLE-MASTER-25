@@ -62,7 +62,9 @@ class MainActivity : AppCompatActivity() {
             LaunchedEffect(oauthCallback) {
                 val uri = oauthCallback ?: return@LaunchedEffect
                 pendingOAuthCallback.value = null
-                viewModel.handleOAuthCallback(uri)
+                // Covers OAuth tokens/PKCE codes AND the token-free notices that the
+                // TABLE MASTER 25 verification website sends back into the app.
+                viewModel.handleAuthCallback(uri)
                 navController.navigate(AppRoute.ProfileSettings.route) { launchSingleTop = true }
             }
 

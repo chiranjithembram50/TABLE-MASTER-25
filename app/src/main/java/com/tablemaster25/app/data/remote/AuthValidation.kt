@@ -117,6 +117,22 @@ object AuthErrorMapper {
                 "Incorrect email or password. Please try again."
             lower.contains("email not confirmed") ->
                 "Your email address is not verified yet. Open the confirmation link we sent you, then Sign In."
+            // GoTrue error codes returned by the verification / recovery endpoints. They are
+            // terse machine codes, so they are translated instead of being shown verbatim.
+            lower.contains("otp_expired") || lower.contains("token has expired") ||
+                lower.contains("otp has expired") ->
+                "This link has expired. Verification and reset links are single-use - open the newest email, or request a new link."
+            lower.contains("refresh_token_already_used") || lower.contains("flow_state_already_used") ||
+                lower.contains("already been used") ->
+                "This link has already been used. Each verification and reset link works once - request a new one."
+            lower.contains("session_expired") || lower.contains("flow_state_expired") ->
+                "Your reset session expired. Request a new password reset email and open the newest link."
+            lower.contains("over_email_send_rate_limit") || lower.contains("email rate limit") ->
+                "Too many emails requested. Please wait a few minutes, then try again."
+            lower.contains("same_password") ->
+                "Your new password must be different from the current one."
+            lower.contains("weak_password") ->
+                "Password must be at least ${AuthValidator.MIN_PASSWORD_LENGTH} characters long."
             lower.contains("already registered") || lower.contains("already been registered") ->
                 "This email is already registered. Use Sign In instead, or tap Forgot Password."
             lower.contains("password should be at least") || lower.contains("password is too weak") ->

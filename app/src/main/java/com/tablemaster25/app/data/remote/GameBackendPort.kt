@@ -29,7 +29,24 @@ interface GameBackendPort {
 
     suspend fun signUp(email: String, password: String): Result<SupabaseSession>
     suspend fun signIn(email: String, password: String): Result<SupabaseSession>
-    suspend fun recoverPassword(email: String): Result<Unit>
+
+    /**
+     * Requests a password recovery email.
+     *
+     * [redirectTo] is sent as the `redirect_to` **request header** (GoTrue reads it from a
+     * header or the query string, never from the JSON body) and must be listed in
+     * Supabase Dashboard -> Authentication -> URL Configuration -> Redirect URLs; otherwise
+     * Supabase falls back to the project Site URL. Passing "" keeps that fallback.
+     * The value must be the HTTPS origin of the TABLE MASTER 25 verification website so the
+     * player lands on the branded reset page instead of a Supabase page.
+     */
+    suspend fun recoverPassword(email: String, redirectTo: String = ""): Result<Unit>
+
+    /**
+     * Re-sends the account verification email (`POST /auth/v1/resend` with type `signup`).
+     * Supabase rate limits email sends, so a failure here is reported, never hidden.
+     */
+    suspend fun resendVerificationEmail(email: String): Result<Unit>
 
     /** Revokes the session server-side (best effort) and clears it locally. */
     suspend fun signOut(): Result<Unit>

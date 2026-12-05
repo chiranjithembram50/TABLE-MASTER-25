@@ -37,8 +37,13 @@ android {
 
         val supabaseUrl = configValue("SUPABASE_URL").replace("\"", "\\\"")
         val supabaseAnonKey = configValue("SUPABASE_ANON_KEY").replace("\"", "\\\"")
+        // Public HTTPS origin of the custom account-verification website (web/).
+        // Empty means "no website in this build": recovery emails then use the
+        // Supabase Site URL. Never a secret, never a project credential.
+        val authSiteUrl = configValue("SUPABASE_AUTH_SITE_URL").replace("\"", "\\\"")
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
+        buildConfigField("String", "AUTH_SITE_URL", "\"$authSiteUrl\"")
     }
 
     signingConfigs {

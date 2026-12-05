@@ -6,7 +6,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
@@ -229,24 +233,37 @@ fun CloudSignUpScreen(
                 }
             }
 
-            if (auth.registrationSucceeded) {
+            // ------------------------------------------------------------------
+            // Verification states. Registration is only ever reported from what
+            // Supabase really answered, and the pending state offers a resend that
+            // is rate limited by Supabase itself.
+            // ------------------------------------------------------------------
+            if (auth.emailVerified && !auth.signedIn) {
                 Card(shape = RoundedCornerShape(20.dp)) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.VerifiedUser,
+                                contentDescription = null,
+                                tint = Color(0xFF06D6A0),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                "EMAIL VERIFIED SUCCESSFULLY",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp,
+                                color = Color(0xFF06D6A0)
+                            )
+                        }
                         Text(
-                            if (auth.emailVerificationRequired) "Check your email" else "You are signed in",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp,
-                            color = Color(0xFF06D6A0)
-                        )
-                        Text(
-                            auth.message ?: if (auth.emailVerificationRequired) {
-                                "Account created successfully. Please verify your email before signing in."
-                            } else {
-                                "Registration complete. Cloud sync is active for this device."
-                            },
+                            "Your TABLE MASTER 25 account is now ready. Sign in with your email and " +
+                                "password to activate cloud sync.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -254,10 +271,96 @@ fun CloudSignUpScreen(
                             onClick = onBackToSignIn,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
+                        ) { Text("SIGN IN NOW", fontWeight = FontWeight.ExtraBold) }
+                    }
+                }
+            } else if (auth.registrationSucceeded) {
+                val pending = auth.emailVerificationRequired
+                val resending = auth.busy && auth.busyLabel == "Resend Verification Email"
+                Card(shape = RoundedCornerShape(20.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                if (pending) Icons.Default.MarkEmailRead else Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = if (pending) Color(0xFFFFD166) else Color(0xFF06D6A0),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                if (pending) "VERIFY YOUR EMAIL" else "You are signed in",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp,
+                                color = if (pending) Color(0xFFFFD166) else Color(0xFF06D6A0)
+                            )
+                        }
+                        Text(
+                            auth.message ?: if (pending) {
+                                "Please check your email to verify your TABLE MASTER 25 account."
+                            } else {
+                                "Registration complete. Cloud sync is active for this device."
+                            },
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (pending) {
+                            val pendingEmail = auth.email.ifBlank { email }
+                            if (pendingEmail.isNotBlank()) {
+                                Text(
+                                    "Sent to $pendingEmail. The button in that email opens the TABLE MASTER 25 " +
+                                        "verification page - no other website is involved.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                "Can't find it? Check Spam or Promotions. The link works once and expires " +
+                                    "24 hours after it was sent.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = { vm.resendVerificationEmail(pendingEmail) },
+                                enabled = !auth.busy && pendingEmail.isNotBlank(),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (resending) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Text("SENDING…", fontWeight = FontWeight.ExtraBold)
+                                    } else {
+                                        Icon(
+                                            Icons.Default.Send,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text("RESEND VERIFICATION EMAIL", fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onBackToSignIn,
+                            enabled = !auth.busy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                if (auth.emailVerificationRequired) "BACK TO SIGN IN" else "CONTINUE",
-                                fontWeight = FontWeight.ExtraBold
+                                if (pending) "RETURN TO SIGN IN" else "CONTINUE",
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }

@@ -1,0 +1,139 @@
+name: Website Tests & Security Checks
+
+# CI for the custom TABLE MASTER 25 account-verification website (web/).
+# The site is static: no build step, no deployment credentials and no secrets are
+# needed to test it, so these checks run on every push to the working branches.
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'arena/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+      - 'arena/**'
+  workflow_dispatch:
+
+jobs:
+  website:
+    name: Test Verification Website
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Static Security & Consistency Gate
+        shell: bash
+        run: |
+          set -o pipefail
+          node web/scripts/check-site.mjs 2>&1 | tee web-check-output.log
+
+      - name: Report Security Gate Failures As Annotations
+        if: failure()
+        shell: bash
+        run: |
+          LOG="web-check-output.log"
+          {
+            echo "### Website security gate failures"
+            echo '```'
+            grep -E "✗|FAILED" "$LOG" 2>/dev/null | head -n 40 || echo "(none)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "✗" "$LOG" 2>/dev/null | head -n 40 | sed 's/^/::error::/' || true
+          exit 1
+
+      - name: Run Website Unit & Integrity Tests
+        shell: bash
+        run: |
+          set -o pipefail
+          cd web
+          node --test "tests/**/*.test.mjs" 2>&1 | tee ../web-test-output.log
+
+      - name: Report Test Failures As Annotations
+        if: failure()
+        shell: bash
+        run: |
+          LOG="web-test-output.log"
+          {
+            echo "### Website test failures"
+            echo '```'
+            sed -n '/failing tests:/,$p' "$LOG" 2>/dev/null | head -n 120 || echo "(none)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^not ok |^ *✖ " "$LOG" 2>/dev/null | head -n 40 | sed 's/^/::error::/' || true
+          exit 1
+
+      - name: Publish Website Test Totals
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re
+
+          log = 'web-test-output.log'
+          total = passed = failed = skipped = 0
+          if os.path.exists(log):
+              text = open(log, encoding='utf-8', errors='replace').read()
+              def grab(label):
+                  match = re.search(r'^#\s*%s\s+(\d+)' % label, text, re.MULTILINE)
+                  return int(match.group(1)) if match else 0
+              total, passed = grab('tests'), grab('pass')
+              failed, skipped = grab('fail'), grab('skipped')
+
+          print('::notice::WEBSITE TESTS total=%d passed=%d failed=%d skipped=%d'
+                % (total, passed, failed, skipped))
+
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as fh:
+              fh.write('### TABLE MASTER 25 — Account Verification Website\n\n')
+              fh.write('- Static security gate: **%s**\n' % ('passed' if os.path.exists('web-check-output.log') else 'not run'))
+              fh.write('- Website tests: **%d total / %d passed / %d failed / %d skipped**\n'
+                       % (total, passed, failed, skipped))
+              fh.write('- Scope: email-verification & password-reset callback handling, '
+                       'Supabase Auth request contract, page planning, email templates, '
+                       'branding and secret-scanning.\n')
+              fh.write('- These are **simulated** tests (a fake `fetch` records the requests). '
+                       'Real end-to-end email tests need a deployed HTTPS origin and Supabase '
+                       'dashboard access — see `web/tests/README.md`.\n')
+          PY
+
+      - name: Verify Site Loads With The Preview Server
+        shell: bash
+        run: |
+          set -o pipefail
+          node web/scripts/serve.mjs 4319 &
+          SERVER_PID=$!
+          sleep 2
+          for page in "" "?demo=pending" "?demo=success" "?demo=error" "?demo=reset" "?demo=reset-done" "?demo=app" "?demo=unconfigured"; do
+            STATUS=$(curl -s -o /tmp/page.html -w "%{http_code}" "http://127.0.0.1:4319/$page")
+            if [ "$STATUS" != "200" ]; then
+              echo "::error::Preview page /$page returned HTTP $STATUS"
+              kill "$SERVER_PID" 2>/dev/null || true
+              exit 1
+            fi
+            grep -q "TABLE MASTER 25" /tmp/page.html || {
+              echo "::error::Preview page /$page is missing the TABLE MASTER 25 branding"
+              kill "$SERVER_PID" 2>/dev/null || true
+              exit 1
+            }
+            echo "  ✓ /$page -> HTTP $STATUS, branded"
+          done
+          for asset in assets/css/styles.css assets/js/site.js assets/js/auth-core.js assets/js/auth-flow.js assets/js/supabase-auth.js config.js assets/img/logo.svg; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:4319/$asset")
+            if [ "$STATUS" != "200" ]; then
+              echo "::error::Asset $asset returned HTTP $STATUS"
+              kill "$SERVER_PID" 2>/dev/null || true
+              exit 1
+            fi
+            echo "  ✓ $asset -> HTTP $STATUS"
+          done
+          echo "::notice::WEBSITE PREVIEW all pages and assets served HTTP 200 with branding"
+          kill "$SERVER_PID" 2>/dev/null || true

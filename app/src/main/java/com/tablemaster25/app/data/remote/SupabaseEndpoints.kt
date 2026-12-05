@@ -164,6 +164,17 @@ object SupabaseEndpoints {
     fun signup(root: String): String = auth(root, "/signup")
     fun token(root: String, grantType: String): String = auth(root, "/token?grant_type=$grantType")
     fun recover(root: String): String = auth(root, "/recover")
+
+    /**
+     * Re-sends a confirmation email: POST `{"type":"signup","email":...}`.
+     * GoTrue only supports the types `signup`, `email_change`, `sms` and `phone_change` here;
+     * a password recovery email must be requested through [recover] instead.
+     */
+    fun resend(root: String): String = auth(root, "/resend")
+
+    /** Completes an email link: POST `{"type":...,"token_hash":...}`. Used by the website. */
+    fun verify(root: String): String = auth(root, "/verify")
+
     fun logout(root: String): String = auth(root, "/logout")
     fun user(root: String): String = auth(root, "/user")
 

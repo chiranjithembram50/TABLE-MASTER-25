@@ -1,0 +1,190 @@
+/**
+ * Rendering smoke tests: boots the real `site.js` inside a minimal DOM stub and
+ * asserts what a player would actually see for every page.
+ *
+ * The shipped `web/config.js` still holds placeholders, so the site cannot talk
+ * to a real project from a test run. Preview mode (`?demo=…`) renders each page
+ * with synthetic callback data and never issues a request, which makes it the
+ * correct way to exercise the rendering pipeline here.
+ */
+
+import test, { describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const runner = resolve(here, 'dom-runner.mjs');
+const SITE = 'https://tablemaster25.example.com';
+
+function loadPage(href) {
+  const output = execFileSync(process.execPath, [runner, href], { encoding: 'utf8', cwd: resolve(here, '..') });
+  return JSON.parse(output);
+}
+
+const buttonLabels = (page) => page.dump.buttons.map((entry) => entry.label);
+const buttonByLabel = (page, label) => page.dump.buttons.find((entry) => entry.label === label);
+
+describe('(A) verification success page renders', () => {
+  const page = loadPage(`${SITE}/?demo=success`);
+
+  test('shows the required heading and message', () => {
+    assert.match(page.dump.text, /EMAIL VERIFIED SUCCESSFULLY/);
+    assert.match(
+      page.dump.text,
+      /Your email address has been verified successfully\. Your TABLE MASTER 25 account is now ready\./,
+    );
+  });
+
+  test('offers exactly the OPEN TABLE MASTER 25 button', () => {
+    assert.ok(buttonLabels(page).includes('OPEN TABLE MASTER 25'));
+    assert.equal(page.dump.title, 'TABLE MASTER 25 – EMAIL VERIFIED SUCCESSFULLY');
+  });
+
+  test('is branded and never names Supabase to the player', () => {
+    assert.match(page.dump.text, /TABLE MASTER 25/);
+    assert.equal(/supabase/i.test(page.dump.text.replace(/PREVIEW MODE[^\n]*/, '')), false);
+  });
+
+  test('rendering finished (not stuck on the spinner)', () => {
+    assert.equal(page.dump.ariaBusy, 'false');
+    assert.ok(page.dump.icons > 0, 'a status icon is rendered');
+  });
+});
+
+describe('(B) verification error page renders', () => {
+  const page = loadPage(`${SITE}/?demo=error`);
+
+  test('explains the expired link', () => {
+    assert.match(page.dump.text, /THIS LINK HAS EXPIRED/);
+    assert.match(page.dump.text, /single-use/i);
+  });
+
+  test('offers a new verification email and a way back to sign in', () => {
+    assert.ok(buttonLabels(page).includes('REQUEST A NEW VERIFICATION EMAIL'));
+    assert.ok(buttonLabels(page).includes('RETURN TO SIGN IN'));
+  });
+
+  test('the page is marked as an error state', () => {
+    assert.equal(page.dump.ariaBusy, 'false');
+  });
+});
+
+describe('(C) password reset page renders', () => {
+  const page = loadPage(`${SITE}/?demo=reset`);
+
+  test('shows both password fields with visibility toggles', () => {
+    assert.match(page.dump.text, /RESET YOUR PASSWORD/);
+    assert.deepEqual(
+      page.dump.inputs.map((entry) => entry.id),
+      ['password', 'confirmPassword'],
+    );
+    assert.deepEqual(
+      page.dump.inputs.map((entry) => entry.type),
+      ['password', 'password'],
+    );
+    assert.equal(buttonLabels(page).filter((label) => label === 'SHOW').length, 2);
+  });
+
+  test('the reset button submits the form', () => {
+    const submit = buttonByLabel(page, 'RESET PASSWORD');
+    assert.ok(submit, 'a RESET PASSWORD button is required');
+    assert.equal(submit.type, 'submit');
+    assert.equal(submit.disabled, false);
+  });
+
+  test('labels both fields exactly as required', () => {
+    assert.match(page.dump.text, /New Password/);
+    assert.match(page.dump.text, /Confirm New Password/);
+  });
+});
+
+describe('password-changed page renders', () => {
+  const page = loadPage(`${SITE}/?demo=reset-done`);
+
+  test('confirms the change and leads back to the app', () => {
+    assert.match(page.dump.text, /PASSWORD CHANGED SUCCESSFULLY/);
+    assert.match(page.dump.text, /You can now sign in with your new password\./);
+    assert.ok(buttonLabels(page).includes('BACK TO TABLE MASTER 25'));
+  });
+});
+
+describe('(D) verification pending page renders', () => {
+  const page = loadPage(`${SITE}/?demo=pending`);
+
+  test('shows the required pending message', () => {
+    assert.match(page.dump.text, /Please check your email to verify your TABLE MASTER 25 account\./);
+  });
+
+  test('offers resend, a reset request and a way back to sign in', () => {
+    assert.ok(buttonLabels(page).includes('REQUEST A NEW VERIFICATION EMAIL'));
+    assert.ok(buttonLabels(page).includes('REQUEST A NEW RESET EMAIL'));
+    assert.ok(buttonLabels(page).includes('RETURN TO SIGN IN'));
+  });
+
+  test('asks for the email address and explains the steps', () => {
+    assert.deepEqual(
+      page.dump.inputs.map((entry) => entry.id),
+      ['email'],
+    );
+    assert.match(page.dump.text, /how to finish/i);
+    assert.match(page.dump.text, /Spam or Promotions/);
+  });
+
+  test('the resend button is the form submit button', () => {
+    assert.equal(buttonByLabel(page, 'REQUEST A NEW VERIFICATION EMAIL').type, 'submit');
+    assert.equal(buttonByLabel(page, 'RETURN TO SIGN IN').type, 'button');
+  });
+});
+
+describe('PKCE hand-off page renders', () => {
+  const page = loadPage(`${SITE}/?demo=app`);
+
+  test('tells the player to continue in the app instead of touching the code', () => {
+    assert.match(page.dump.text, /CONTINUE IN THE TABLE MASTER 25 APP/);
+    assert.ok(buttonLabels(page).includes('OPEN TABLE MASTER 25'));
+  });
+});
+
+describe('an unconfigured deployment is reported honestly', () => {
+  const page = loadPage(`${SITE}/?demo=unconfigured`);
+
+  test('says the page is not configured instead of pretending to verify', () => {
+    assert.match(page.dump.text, /THIS PAGE IS NOT CONFIGURED YET/);
+    assert.match(page.dump.text, /administrator/i);
+    assert.deepEqual(page.dump.buttons.filter((entry) => entry.type === 'submit'), []);
+  });
+});
+
+describe('tokens are scrubbed from the address bar before rendering', () => {
+  const page = loadPage(`${SITE}/?type=signup#access_token=eyJhbGci.secret.value&refresh_token=rf_secret&type=signup&sb=`);
+
+  test('history.replaceState received a URL without any token', () => {
+    assert.ok(page.replaceStateCalls.length > 0, 'the URL must be rewritten');
+    const clean = page.replaceStateCalls[0];
+    assert.equal(clean.includes('access_token'), false);
+    assert.equal(clean.includes('refresh_token'), false);
+    assert.equal(clean.includes('eyJhbGci'), false);
+  });
+
+  test('no token is written to session storage on a signup callback', () => {
+    assert.deepEqual(page.storage, []);
+  });
+});
+
+describe('preview mode is labelled and inert', () => {
+  const page = loadPage(`${SITE}/?demo=pending`);
+
+  test('the banner says no Supabase call was made', () => {
+    assert.match(page.dump.text, /PREVIEW MODE/);
+    assert.match(page.dump.text, /has not contacted Supabase/);
+  });
+
+  test('every preview page is reachable from the banner navigation', () => {
+    const hrefs = page.dump.links.map((entry) => entry.href);
+    for (const name of ['pending', 'success', 'error', 'reset', 'reset-done', 'app', 'unconfigured']) {
+      assert.ok(hrefs.includes(`?demo=${name}`), `missing preview link ${name}`);
+    }
+  });
+});

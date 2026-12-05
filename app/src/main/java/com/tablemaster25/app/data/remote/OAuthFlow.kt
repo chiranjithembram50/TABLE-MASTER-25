@@ -66,6 +66,10 @@ object Pkce {
  *  - implicit:    `tablemaster25://auth-callback#access_token=...&refresh_token=...&expires_in=3600&type=signup`
  *  - a failure:   `tablemaster25://auth-callback?error=server_error&error_description=...`
  *
+ * The TABLE MASTER 25 verification website (`web/`) returns token-free notices:
+ *  - verified:    `tablemaster25://auth-callback?type=signup&verified=1`
+ *  - reset done:  `tablemaster25://auth-callback?type=recovery&completed=1`
+ *
  * Parsing is deliberately implemented without `android.net.Uri` so it is covered by plain JVM
  * unit tests (no Robolectric, no "not mocked" failures).
  */
@@ -78,13 +82,33 @@ data class OAuthCallback(
     val flowType: String = "",
     val code: String = "",
     val error: String = "",
-    val errorDescription: String = ""
+    val errorDescription: String = "",
+    /** GoTrue error code (`otp_expired`, `refresh_token_already_used`, ...). */
+    val errorCode: String = "",
+    /** Token-free notice from the TABLE MASTER 25 verification website. */
+    val verified: Boolean = false,
+    /** Token-free notice that the website changed the password successfully. */
+    val completed: Boolean = false
 ) {
     val hasTokens: Boolean get() = accessToken.isNotBlank()
     val hasCode: Boolean get() = code.isNotBlank()
-    val hasError: Boolean get() = error.isNotBlank() || errorDescription.isNotBlank()
+    val hasError: Boolean get() = error.isNotBlank() || errorDescription.isNotBlank() || errorCode.isNotBlank()
     val isRecoveryFlow: Boolean get() = flowType.equals("recovery", ignoreCase = true)
     val isSignupFlow: Boolean get() = flowType.equals("signup", ignoreCase = true)
+
+    /**
+     * True for the callbacks the verification website sends back into the app.
+     * They deliberately carry NO tokens: a custom-scheme URL can be received by
+     * any app that registers the same scheme, so a session must never travel
+     * through it. The app reports the outcome and lets the player Sign In.
+     */
+    val isTokenFreeNotice: Boolean get() = !hasTokens && !hasCode && (verified || completed)
+
+    /** The website confirmed the email address. */
+    val isVerificationNotice: Boolean get() = verified && !hasTokens && !hasCode
+
+    /** The website changed the password. */
+    val isPasswordResetNotice: Boolean get() = completed && !hasTokens && !hasCode
 }
 
 object OAuthCallbackParser {
@@ -124,9 +148,17 @@ object OAuthCallbackParser {
             flowType = combined["type"].orEmpty(),
             code = combined["code"].orEmpty(),
             error = combined["error"].orEmpty(),
-            errorDescription = combined["error_description"].orEmpty()
+            errorDescription = combined["error_description"].orEmpty(),
+            errorCode = combined["error_code"].orEmpty(),
+            verified = truthy(combined["verified"]),
+            completed = truthy(combined["completed"])
         )
     }
+
+    private fun truthy(value: String?): Boolean =
+        value.equals("1", ignoreCase = true) ||
+            value.equals("true", ignoreCase = true) ||
+            value.equals("yes", ignoreCase = true)
 
     private fun parseParams(queryString: String): Map<String, String> {
         if (queryString.isBlank()) return emptyMap()

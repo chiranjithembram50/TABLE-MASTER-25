@@ -9,6 +9,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -272,6 +276,13 @@ fun ProfileSettingsScreen(
 
     LaunchedEffect(Unit) { vm.restoreCloudSession() }
 
+    // While an address is waiting for verification (or has just been verified) it is copied
+    // into the sign-in field once, so the player does not have to type it again after
+    // returning from the email.
+    LaunchedEffect(auth.email, auth.emailVerificationRequired, auth.emailVerified) {
+        if (!auth.signedIn && auth.email.isNotBlank() && email.isBlank()) email = auth.email
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         GameTopBar(title = "Profile & Settings", onBack = onBack)
 
@@ -328,6 +339,46 @@ fun ProfileSettingsScreen(
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        // ----------------------------------------------------------
+                        // Email verification states. The pending panel appears after
+                        // registration and again when the player returns from the
+                        // email; the verified panel appears when the TABLE MASTER 25
+                        // verification website reports success through the token-free
+                        // deep link tablemaster25://auth-callback?type=signup&verified=1
+                        // ----------------------------------------------------------
+                        if (auth.emailVerificationRequired && !auth.signedIn) {
+                            VerificationPendingPanel(
+                                email = auth.email,
+                                busy = auth.busy,
+                                resending = auth.busy && auth.busyLabel == "Resend Verification Email",
+                                onResend = { vm.resendVerificationEmail(auth.email) }
+                            )
+                        } else if (auth.emailVerified && !auth.signedIn) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0x1A06D6A0))
+                                    .padding(12.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = Color(0xFF06D6A0),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    "EMAIL VERIFIED SUCCESSFULLY - enter your password below and tap Sign In.",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF06D6A0)
+                                )
+                            }
+                        }
+
                         val emailFieldError = auth.emailError
                         val passwordFieldError = auth.passwordError
                         OutlinedTextField(
@@ -542,6 +593,83 @@ internal fun launchInSecureBrowser(context: Context, url: String) {
 }
 
 /** Button content that swaps its label for a spinner while that specific action is in flight. */
+/**
+ * "Please check your email to verify your TABLE MASTER 25 account."
+ *
+ * Shown while a registration waits for its confirmation link. Resending goes through
+ * `POST /auth/v1/resend`, which Supabase rate limits, so the button is disabled while a
+ * request is in flight and any refusal is reported by the ViewModel as an error message.
+ */
+@Composable
+private fun VerificationPendingPanel(
+    email: String,
+    busy: Boolean,
+    resending: Boolean,
+    onResend: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0x1AFFD166))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(
+                Icons.Default.MarkEmailRead,
+                contentDescription = null,
+                tint = Color(0xFFFFD166),
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                "VERIFY YOUR EMAIL",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFFFFD166)
+            )
+        }
+        Text(
+            "Please check your email to verify your TABLE MASTER 25 account.",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            if (email.isNotBlank()) {
+                "Sent to $email. The button in that email opens the TABLE MASTER 25 verification page, " +
+                    "then you can Sign In here. Check Spam or Promotions if it is not in your inbox."
+            } else {
+                "The button in the email opens the TABLE MASTER 25 verification page, then you can Sign In here. " +
+                    "Check Spam or Promotions if it is not in your inbox."
+            },
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            "Each link works once and expires 24 hours after it was sent.",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedButton(
+            onClick = onResend,
+            enabled = !busy && email.isNotBlank(),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (resending) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Text("SENDING…", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                } else {
+                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("RESEND VERIFICATION EMAIL", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun AuthButtonLabel(text: String, busy: Boolean) {
     if (busy) {

@@ -1,0 +1,87 @@
+# Testing the account verification flows
+
+Two clearly separated layers. **Never present a simulated result as a real one.**
+
+---
+
+## Layer 1 — automated, runs in CI, no credentials needed
+
+```bash
+cd web
+npm test      # node --test tests/**/*.test.mjs
+npm run check # static security gate
+```
+
+| File | What it proves |
+| --- | --- |
+| `auth-core.test.mjs` | Real GoTrue callback shapes are parsed correctly (implicit-flow session in the fragment, PKCE `?code=`, `error_code`/`error_description` in query *and* fragment, `?token=<hash>` links, token-free app notices). Error codes map to branded copy with the right next action. URLs are scrubbed. A token can only be consumed once. Rate limiting works. Password rules match the app. Project URLs with `/rest/v1` are normalised. Deep links contain no tokens. A privileged key is rejected. |
+| `auth-flow.test.mjs` | Every callback produces the right page: (A) success, (B) error, (C) reset, (D) pending — with the exact headings and messages from the brief, and with valid actions only. |
+| `supabase-auth.test.mjs` | Exact endpoints, methods, headers (`apikey`, `Authorization`, `redirect_to` **as a header**) and bodies (`{type, token_hash}` only on `/verify`, `{type:"signup",email}` on `/resend`, `{email}` on `/recover`, `{password}` on `PUT /user`). Error mapping for expired / already-used / weak-password / session-expired / rate-limited / 500 / offline / timeout. Refuses to run unconfigured. |
+| `site-integrity.test.mjs` | Branding, no Supabase naming in player-visible text, relative asset paths, app palette, logo colours match the launcher icon, preview mode cannot call Supabase, email templates use only supported variables and never expose `.SiteURL`, documentation covers every required configuration step. |
+
+These are **simulated** tests: a fake `fetch` records what the browser would send.
+They prove the client-side contract, not that Supabase accepted a real request.
+
+---
+
+## Layer 2 — real end-to-end tests (need a deployed HTTPS site + dashboard access)
+
+Prerequisites: §3–§6 of `web/README.md` completed, real SMTP configured, the APK
+built with `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_AUTH_SITE_URL`, and two
+throwaway email addresses.
+
+### 2.1 New account → verification → sign in
+
+| # | Step | Expected result |
+| --- | --- | --- |
+| 1 | App → Profile → Account & Sync → **CREATE YOUR ACCOUNT** with a fresh email | "Account created successfully. Please verify your email before signing in." + verification-pending panel. The account is **not** shown as signed in. |
+| 2 | Open the inbox | Email subject: *Confirm your TABLE MASTER 25 email address*. TABLE MASTER 25 branding, no Supabase URL in the visible text, one **VERIFY MY EMAIL** button. |
+| 3 | Tap the button on a phone | The branded page opens; no Supabase-branded page appears at any point. |
+| 4 | Wait for the result | Page **(A)**: green check, **EMAIL VERIFIED SUCCESSFULLY**, the required message, **OPEN TABLE MASTER 25**. The address bar shows no `access_token`/`refresh_token`. |
+| 5 | Tap **OPEN TABLE MASTER 25** | The app opens on Profile → Account & Sync and reports that the email is verified. |
+| 6 | **Sign In** with the same email + password | "Signed in as … Cloud sync is now active." |
+| 7 | Kill and reopen the app | Still signed in (session restored / silently refreshed). |
+| 8 | Tap the same email link again | Page **(B)**: "THIS LINK HAS ALREADY BEEN USED" + a **REQUEST A NEW VERIFICATION EMAIL** button. |
+| 9 | Wait for the link to expire (or lower *OTP expiry* to 60 s in the dashboard first) and tap it | Page **(B)**: "THIS LINK HAS EXPIRED". |
+| 10 | Registration screen → **Resend Verification Email** twice quickly | Second tap is blocked with a countdown ("Please wait N seconds…"), and Supabase's own hourly limit is never hit. |
+| 11 | Register the same email again | "This email is already registered. Use Sign In instead, or tap Reset Password." |
+
+### 2.2 Forgot password → reset → sign in
+
+| # | Step | Expected result |
+| --- | --- | --- |
+| 1 | App → Account & Sync → **Reset Password** with the verified email | "Password reset link sent to …" |
+| 2 | Open the inbox | Subject: *Reset your TABLE MASTER 25 password*, one **RESET MY PASSWORD** button. |
+| 3 | Tap the button | Page **(C)**: **RESET YOUR PASSWORD**, New Password + Confirm New Password, both with SHOW/HIDE toggles. |
+| 4 | Type mismatching passwords → **RESET PASSWORD** | Inline "Passwords do not match." No request is sent. |
+| 5 | Type a 3-character password | Inline "Password must be at least 6 characters (currently 3)." |
+| 6 | Type a matching, strong password → **RESET PASSWORD** | Success page: **PASSWORD CHANGED SUCCESSFULLY** + **BACK TO TABLE MASTER 25**. |
+| 7 | Tap **BACK TO TABLE MASTER 25** | The app opens; sign in with the **new** password succeeds, the old password fails. |
+| 8 | Reload the reset page / tap the email link again | "THIS RESET LINK HAS EXPIRED" or "already been used" — never a second password change. |
+| 9 | Repeat steps 1–3 twice within a minute | The third request is rate limited with a clear message, both client-side and by Supabase. |
+| 10 | Airplane mode → tap **RESET PASSWORD** | "No internet connection" style error, password unchanged, retry works. |
+| 11 | Request a reset for an email that has no account | The app reports the link was sent (GoTrue answers `200 {}` for unknown emails to prevent enumeration) and no email arrives. |
+
+### 2.3 Regression (must not change)
+
+Google sign-in, Facebook sign-in, admin login + Admin Portal, player-name
+onboarding, offline gameplay with no account, cloud sync of XP/coins/achievements,
+existing local progress, multiplayer/friends screens, theme and navigation.
+
+### 2.4 Security checks
+
+* `npm run check` passes (no secrets, no unsupported template variables).
+* `git grep -n "service_role\|SUPABASE_SERVICE" -- web app/src/main` returns nothing
+  but the deny-list guards.
+* After a successful verification, the browser history entry contains no token.
+* The APK contains no secret: only `SUPABASE_URL` + the anon key from CI.
+* The deep link `tablemaster25://auth-callback?type=signup&verified=1` contains no
+  token, and the app never trusts it as a session: it only reports that the address
+  was verified and asks the player to Sign In.
+
+### Recording results
+
+For every run write down: date, APK build (commit SHA), site URL, whether real SMTP
+was used, and pass/fail per row. Rows that could not be executed (no dashboard
+access, no deployed origin, no provider credentials) must be reported as
+**not executed** — not as passed.

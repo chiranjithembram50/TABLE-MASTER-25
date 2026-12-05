@@ -48,6 +48,9 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          # Public HTTPS origin of the custom account-verification website (web/).
+          # Optional: when empty, recovery emails fall back to the Supabase Site URL.
+          SUPABASE_AUTH_SITE_URL: ${{ secrets.SUPABASE_AUTH_SITE_URL }}
         run: |
           set -o pipefail
           ./gradlew testDebugUnitTest --stacktrace --console=plain 2>&1 | tee unit-test-output.log
@@ -124,6 +127,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_AUTH_SITE_URL: ${{ secrets.SUPABASE_AUTH_SITE_URL }}
         run: |
           set -o pipefail
           ./gradlew assembleDebug --stacktrace --console=plain 2>&1 | tee apk-build-output.log
