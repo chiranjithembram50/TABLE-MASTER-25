@@ -1,10 +1,10 @@
 # TABLE MASTER 25 — Password Reset, Friend System & Friend Challenge Report
 
 **Branch:** `arena/dbf0ce98-table-master-25`
-**Commits this round:** `d49d1ad` (web reset + validation) → `fae3822` (friend system) → **`cc6ba06`** (HEAD)
+**Commits this round:** `d49d1ad` (web reset + validation) → `fae3822` (friend system) → `cc6ba06` (compile fix) → **`1ba0f4c`** (this report, HEAD)
 **`main`:** still `27265cc` — **0 commits added, not merged, not touched.**
 **Migrations applied to the live project `rezwxgyjnpwvcpredsfj`:** `010_friend_system_and_challenges`, `011_expired_invitation_response`
-**CI on HEAD:** Android run `47575856237` ✅ · Website run `47575856278` ✅
+**CI on HEAD:** Android run `47576277723` ✅ · Website run `47576277858` ✅  (the code itself was first green on `cc6ba06`: Android `47575856237`, Website `47575856278`)
 
 ---
 
@@ -306,8 +306,9 @@ two-device result.
 Friends screen, the invitation banner), so **both phones must install the new APK**; an old build will
 still fail, because it queries tables it has no privilege on.
 
-* Artifact **`15956575214`** — `TABLE-MASTER-25-Debug-APK`, 38,641,214 bytes, built by CI from HEAD
-  `cc6ba06`.
+* Artifact **`15956655220`** — `TABLE-MASTER-25-Debug-APK`, 38,641,210 bytes, built by CI run
+  `47576277723` from HEAD `1ba0f4c`. (The identical code one commit earlier produced artifact
+  `15956575214`; only this report was added in between.)
 * It is a **debug** APK: there are no signing secrets in this repository, so no signed release build
   exists.
 * The website deploys separately through Cloudflare Pages (output directory `web`, production branch
