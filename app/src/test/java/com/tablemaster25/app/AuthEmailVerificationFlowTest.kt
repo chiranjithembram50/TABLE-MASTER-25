@@ -179,6 +179,11 @@ class AuthEmailVerificationFlowTest {
 
         // Requesting the email must stay honest: no claim of a changed password,
         // and no promise that the address exists.
+        //
+        // Every phrase below must sit inside ONE Kotlin string literal: the
+        // message is built by concatenation and these assertions read the raw
+        // source, exactly as web/tests/email-templates.test.mjs pins the quoted
+        // button label. Keep a phrase inside a single literal when rewording.
         val requestBlock = src.substringAfter("fun requestPasswordReset(email: String)")
             .substringBefore("fun signOutCloud()")
         assertTrue("requesting must tell the player to check their email", requestBlock.contains("Check your email."))
@@ -188,7 +193,7 @@ class AuthEmailVerificationFlowTest {
         )
         assertTrue(
             "requesting must say the password is unchanged until the page is finished",
-            requestBlock.contains("Your password is unchanged until you finish that page.")
+            requestBlock.contains("Your password is unchanged until you finish that page")
         )
         assertTrue(
             "the 60 second SMTP frequency limit must be disclosed, so a missing email is not a mystery",
