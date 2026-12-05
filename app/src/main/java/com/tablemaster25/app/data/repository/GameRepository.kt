@@ -45,6 +45,11 @@ class GameRepository(
                 settings.apiBudgetWarningCount
             )
         }
+        // Session restoration after an app restart: a persisted (possibly expired) session is
+        // silently refreshed here so cloud sync keeps working without another Sign In.
+        if (backend.isConfigured) {
+            runCatching { backend.restoreSession() }
+        }
         val today = todayIso()
         val profile = db.userProfileDao().getProfile()
         if (db.dailyMissionDao().getMission(today) == null) {
@@ -357,13 +362,34 @@ class GameRepository(
     }
 
     suspend fun syncProgressWithSupabase(): Result<String> {
-        if (!backend.isConfigured || !backend.isSignedIn()) {
+        if (!backend.isConfigured) {
+            return Result.failure(IllegalStateException("Connect & sign in to Supabase in Profile & Settings to sync."))
+        }
+        if (!backend.isSignedIn()) {
+            // The stored token may simply have expired - refresh it before giving up, so a player
+            // who restarts the app does not lose their queued offline progress.
+            runCatching { backend.restoreSession() }
+        }
+        if (!backend.isSignedIn()) {
             return Result.failure(IllegalStateException("Connect & sign in to Supabase in Profile & Settings to sync."))
         }
         val profile = db.userProfileDao().getProfile() ?: return Result.failure(IllegalStateException("No local profile"))
+
+        // Achievements: idempotent insert into public.user_achievements. The existing RLS policy
+        // ("Users manage own achievements") means these rows can only ever belong to auth.uid(),
+        // and nothing local is modified or deleted by this step.
+        val unlockedIds = db.achievementDao().getAll().filter { it.unlocked }.map { it.id }
+        val achievementNote = if (unlockedIds.isEmpty()) {
+            ""
+        } else {
+            backend.pushUnlockedAchievements(unlockedIds)
+                .map { " Achievements synced: $it." }
+                .getOrElse { " Achievements could not be synced yet (${it.message ?: "server rejected the write"})." }
+        }
+
         val unsynced = db.questionHistoryDao().getUnsynced()
         if (unsynced.isEmpty()) {
-            return Result.success("All offline progress is already synced (0 extra writes).")
+            return Result.success("All offline progress is already synced (0 extra writes).$achievementNote")
         }
         val deltaQ = unsynced.size
         val deltaCorrect = unsynced.count { it.isCorrect }
@@ -379,7 +405,7 @@ class GameRepository(
         return if (syncRes.isSuccess) {
             db.questionHistoryDao().markSynced(unsynced.map { it.id })
             val resp = syncRes.getOrNull()
-            Result.success("Batch synced ${resp?.syncedQuestions ?: deltaQ} offline questions (+${resp?.xpGranted ?: 0} XP)!")
+            Result.success("Batch synced ${resp?.syncedQuestions ?: deltaQ} offline questions (+${resp?.xpGranted ?: 0} XP)!$achievementNote")
         } else {
             Result.failure(syncRes.exceptionOrNull() ?: IllegalStateException("Sync failed"))
         }

@@ -17,8 +17,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.tablemaster25.app.data.remote.BackendUsageSnapshot
-import com.tablemaster25.app.data.remote.SupabaseClient
 import com.tablemaster25.app.domain.model.GameCatalog
 import com.tablemaster25.app.domain.model.MasteryStatus
 import com.tablemaster25.app.domain.model.SpacedRepetitionScheduler
@@ -237,11 +235,19 @@ fun AchievementsShopScreen(
     }
 }
 
+/**
+ * Player-facing Profile & Settings.
+ *
+ * NOTE: the "Backend Usage & Free-Plan Monitor" card was REMOVED from this screen. Backend usage
+ * statistics, API counters and free-plan alert thresholds are administrator-only and now live in
+ * Admin Portal -> Admin Settings (see [AdminMonitoringScreen]), behind a backend-verified admin
+ * role check. Normal players must never see them.
+ */
 @Composable
 fun ProfileSettingsScreen(
     state: MainUiState,
     vm: AppViewModel,
-    onOpenAdminMonitor: () -> Unit = {},
+    onOpenAdminPortal: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -250,21 +256,14 @@ fun ProfileSettingsScreen(
     var displayName by remember(state.profile.displayName) { mutableStateOf(state.profile.displayName) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var authStatus by remember {
-        mutableStateOf(
-            if (vm.repo.supabase.isSignedIn()) "Signed in as ${vm.repo.supabase.getUserEmail()}"
-            else if (vm.repo.supabase.isConfigured) "Supabase configured — sign in or create account"
-            else "Local Offline Mode (add Supabase URL & Anon Key below for online multiplayer)"
-        )
-    }
     var customUrl by remember(state.settings.customSupabaseUrl) { mutableStateOf(state.settings.customSupabaseUrl) }
     var customKey by remember(state.settings.customSupabaseAnonKey) { mutableStateOf(state.settings.customSupabaseAnonKey) }
-    var egressWarnMb by remember(state.settings.egressWarningMb) { mutableStateOf(state.settings.egressWarningMb.toString()) }
-    var apiBudgetWarn by remember(state.settings.apiBudgetWarningCount) { mutableStateOf(state.settings.apiBudgetWarningCount.toString()) }
 
-    val usageTracker = (vm.repo.backend as? SupabaseClient)?.usageTracker
-    val usageSnapshot by (usageTracker?.snapshot ?: kotlinx.coroutines.flow.MutableStateFlow(BackendUsageSnapshot())).collectAsState()
-    val rtActive by vm.repo.backend.isRealtimeConnected.collectAsState()
+    // Observable cloud/auth state from the ViewModel: this is what makes the buttons respond,
+    // show a spinner, disable re-entry and report real Supabase results.
+    val auth by vm.cloudAuth.collectAsState()
+
+    LaunchedEffect(Unit) { vm.restoreCloudSession() }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         GameTopBar(title = "Profile & Settings", onBack = onBack)
@@ -292,67 +291,134 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // Supabase Account Auth
+            // Supabase Account Auth (optional - players can always just play offline)
             item {
                 Card(shape = RoundedCornerShape(20.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Cloud Account & Sync", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                        Text(authStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Cloud Account & Sync",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (auth.busy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Text(
+                            if (auth.busy) "Working: ${auth.busyLabel}…" else auth.statusLine,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            "Optional. Your player name alone is never treated as a cloud identity - " +
+                                "sign up only if you want your progress backed up online.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val emailFieldError = auth.emailError
+                        val passwordFieldError = auth.passwordError
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = {
+                                email = it
+                                if (auth.emailError != null) vm.clearAuthFeedback()
+                            },
+                            label = { Text("Email") },
+                            singleLine = true,
+                            isError = emailFieldError != null,
+                            supportingText = if (emailFieldError != null) {
+                                { Text(emailFieldError, color = Color(0xFFFF6B6B), fontSize = 11.sp) }
+                            } else {
+                                null
+                            },
+                            enabled = !auth.busy,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         OutlinedTextField(
                             value = password,
-                            onValueChange = { password = it },
+                            onValueChange = {
+                                password = it
+                                if (auth.passwordError != null) vm.clearAuthFeedback()
+                            },
                             label = { Text("Password") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
+                            isError = passwordFieldError != null,
+                            supportingText = if (passwordFieldError != null) {
+                                { Text(passwordFieldError, color = Color(0xFFFF6B6B), fontSize = 11.sp) }
+                            } else {
+                                null
+                            },
+                            enabled = !auth.busy,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(onClick = {
-                                scope.launch {
-                                    vm.repo.supabase.signIn(email, password)
-                                        .onSuccess {
-                                            vm.repo.updateAuthState(email, true)
-                                            authStatus = "Signed in as $email"
-                                        }
-                                        .onFailure { authStatus = it.message ?: "Login failed" }
-                                }
-                            }, modifier = Modifier.weight(1f)) { Text("Sign In") }
+                            Button(
+                                onClick = { vm.signIn(email, password) },
+                                enabled = !auth.busy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                AuthButtonLabel("Sign In", auth.busy && auth.busyLabel == "Sign In")
+                            }
 
-                            OutlinedButton(onClick = {
-                                scope.launch {
-                                    vm.repo.supabase.signUp(email, password)
-                                        .onSuccess {
-                                            vm.repo.updateAuthState(email, true)
-                                            authStatus = "Account created for $email!"
-                                        }
-                                        .onFailure { authStatus = it.message ?: "Sign up failed" }
-                                }
-                            }, modifier = Modifier.weight(1f)) { Text("Sign Up") }
+                            OutlinedButton(
+                                onClick = { vm.signUp(email, password) },
+                                enabled = !auth.busy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                AuthButtonLabel("Sign Up", auth.busy && auth.busyLabel == "Sign Up")
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            TextButton(onClick = {
-                                scope.launch {
-                                    vm.repo.supabase.recoverPassword(email)
-                                        .onSuccess { authStatus = "Password reset email sent to $email" }
-                                        .onFailure { authStatus = it.message ?: "Reset failed" }
-                                }
-                            }) { Text("Reset Password") }
+                            TextButton(
+                                onClick = { vm.requestPasswordReset(email) },
+                                enabled = !auth.busy
+                            ) { Text("Reset Password") }
 
-                            TextButton(onClick = {
-                                scope.launch {
-                                    vm.repo.syncProgressWithSupabase()
-                                        .onSuccess { authStatus = it }
-                                        .onFailure { authStatus = it.message ?: "Sync error" }
-                                }
-                            }) { Text("Sync Now") }
+                            TextButton(
+                                onClick = { vm.syncNow() },
+                                enabled = !auth.busy
+                            ) { Text("Sync Now") }
 
-                            if (vm.repo.supabase.isSignedIn()) {
-                                TextButton(onClick = {
-                                    vm.repo.supabase.clearSession()
-                                    scope.launch { vm.repo.updateAuthState("", false) }
-                                    authStatus = "Signed out."
-                                }) { Text("Logout", color = Color(0xFFFF6B6B)) }
+                            if (auth.signedIn) {
+                                TextButton(
+                                    onClick = { vm.signOutCloud() },
+                                    enabled = !auth.busy
+                                ) { Text("Logout", color = Color(0xFFFF6B6B)) }
+                            }
+                        }
+
+                        auth.message?.let { msg ->
+                            Text(msg, fontSize = 12.sp, color = Color(0xFF06D6A0), fontWeight = FontWeight.SemiBold)
+                        }
+                        auth.error?.let { err ->
+                            Text(err, fontSize = 12.sp, color = Color(0xFFFF6B6B), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Admin Portal entry point - rendered ONLY after the backend verified the admin role.
+            if (auth.adminVerified) {
+                item {
+                    Card(shape = RoundedCornerShape(20.dp)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Admin Portal", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                            Text(
+                                "Your administrator role was verified by the Supabase backend " +
+                                    "(public.users.role = 'admin'). Admin Dashboard & Admin Settings — including the " +
+                                    "Backend Usage & Free-Plan Monitor — are available there.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(onClick = onOpenAdminPortal, modifier = Modifier.fillMaxWidth()) {
+                                Text("Open Admin Portal")
                             }
                         }
                     }
@@ -395,83 +461,72 @@ fun ProfileSettingsScreen(
                 Card(shape = RoundedCornerShape(20.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Supabase Backend Configuration (Optional)", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
-                        OutlinedTextField(value = customUrl, onValueChange = { customUrl = it }, label = { Text("Supabase Project URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = customKey, onValueChange = { customKey = it }, label = { Text("Supabase Anon Public Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Button(onClick = {
-                            scope.launch {
-                                vm.repo.updateSettings { it.copy(customSupabaseUrl = customUrl.trim(), customSupabaseAnonKey = customKey.trim()) }
-                                authStatus = "Saved Supabase settings!"
-                            }
-                        }) { Text("Apply Backend Config") }
+                        val urlFieldError = auth.urlError
+                        val keyFieldError = auth.keyError
+                        OutlinedTextField(
+                            value = customUrl,
+                            onValueChange = { customUrl = it },
+                            label = { Text("Supabase Project URL") },
+                            singleLine = true,
+                            isError = urlFieldError != null,
+                            supportingText = if (urlFieldError != null) {
+                                { Text(urlFieldError, color = Color(0xFFFF6B6B), fontSize = 11.sp) }
+                            } else {
+                                null
+                            },
+                            enabled = !auth.busy,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = customKey,
+                            onValueChange = { customKey = it },
+                            label = { Text("Supabase Anon Public Key") },
+                            singleLine = true,
+                            isError = keyFieldError != null,
+                            supportingText = if (keyFieldError != null) {
+                                { Text(keyFieldError, color = Color(0xFFFF6B6B), fontSize = 11.sp) }
+                            } else {
+                                null
+                            },
+                            enabled = !auth.busy,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Only the public anon key belongs here. A service_role / secret key must never be " +
+                                "entered into or shipped with the app.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = { vm.applyBackendConfig(customUrl, customKey) },
+                            enabled = !auth.busy
+                        ) {
+                            AuthButtonLabel("Apply Backend Config", auth.busy && auth.busyLabel == "Apply Backend Config")
+                        }
                     }
                 }
             }
 
-            // Free-Plan Usage Monitor & Configurable Warning Thresholds
-            item {
-                Card(shape = RoundedCornerShape(20.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Backend Usage & Free-Plan Monitor", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
-                        val egressMb = usageSnapshot.egressBytes / (1024.0 * 1024.0)
-                        Text(
-                            "Month: ${usageSnapshot.monthKey} • Realtime WS: ${if (rtActive) "ACTIVE" else "IDLE (0 conn)"}",
-                            fontSize = 12.sp,
-                            color = if (rtActive) Color(0xFF06D6A0) else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            "Egress: ${"%.3f".format(egressMb)} MB • API Calls: ${usageSnapshot.apiCallsCount} • Cache Hits Saved: ${usageSnapshot.cacheHitsCount} • RT Msgs: ${usageSnapshot.realtimeMessagesCount}",
-                            fontSize = 12.sp
-                        )
-                        usageSnapshot.warningMessage?.let { warn ->
-                            Text(
-                                text = "⚠ $warn",
-                                color = Color(0xFFFF9F1C),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedTextField(
-                                value = egressWarnMb,
-                                onValueChange = { egressWarnMb = it.filter { c -> c.isDigit() } },
-                                label = { Text("Egress Warn (MB)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = apiBudgetWarn,
-                                onValueChange = { apiBudgetWarn = it.filter { c -> c.isDigit() } },
-                                label = { Text("API Warn Count") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(onClick = {
-                                scope.launch {
-                                    vm.repo.updateSettings {
-                                        it.copy(
-                                            egressWarningMb = egressWarnMb.toIntOrNull()?.coerceIn(100, 5120) ?: 4096,
-                                            apiBudgetWarningCount = apiBudgetWarn.toIntOrNull()?.coerceIn(50, 50_000) ?: 500
-                                        )
-                                    }
-                                    authStatus = "Updated Free-Plan monitoring thresholds!"
-                                }
-                            }, modifier = Modifier.weight(1f)) { Text("Save Alerts") }
-                            OutlinedButton(onClick = { usageTracker?.resetMonthlyCounters() }, modifier = Modifier.weight(1f)) {
-                                Text("Reset Counters")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onOpenAdminMonitor,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Open Admin Backend Monitor (15 Metrics)")
-                        }
-                    }
-                }
-            }
+            // NOTE: The "Backend Usage & Free-Plan Monitor" card intentionally no longer exists here.
+            // It was moved to Admin Portal -> Admin Settings, gated by a backend-verified admin role.
         }
+    }
+}
+
+/** Button content that swaps its label for a spinner while that specific action is in flight. */
+@Composable
+private fun AuthButtonLabel(text: String, busy: Boolean) {
+    if (busy) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(15.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+            Text(text)
+        }
+    } else {
+        Text(text)
     }
 }
 

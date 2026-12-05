@@ -167,14 +167,17 @@ class MainActivity : AppCompatActivity() {
                                 )
                             }
                             composable(AppRoute.ProfileSettings.route) {
+                                LaunchedEffect(Unit) { viewModel.verifyAdminRole() }
                                 ProfileSettingsScreen(
                                     state = state,
                                     vm = viewModel,
-                                    onOpenAdminMonitor = { navController.navigate(AppRoute.AdminMonitoring.route) },
+                                    onOpenAdminPortal = { navController.navigate(AppRoute.AdminMonitoring.route) },
                                     onBack = { navController.popBackStack() }
                                 )
                             }
                             composable(AppRoute.AdminMonitoring.route) {
+                                // The screen itself re-verifies the admin role against the backend on
+                                // every entry and renders nothing but an ACCESS DENIED panel otherwise.
                                 AdminMonitoringScreen(
                                     state = state,
                                     vm = viewModel,

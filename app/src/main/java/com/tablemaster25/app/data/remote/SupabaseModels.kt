@@ -8,8 +8,30 @@ data class SupabaseSession(
     @SerialName("access_token") val accessToken: String = "",
     @SerialName("refresh_token") val refreshToken: String = "",
     @SerialName("expires_in") val expiresIn: Long = 3600L,
-    val user: SupabaseAuthUser? = null
-)
+    val user: SupabaseAuthUser? = null,
+    /**
+     * Absolute expiry of [accessToken] in epoch millis, derived from `expires_in` when the token is
+     * stored. 0 means "unknown / legacy session saved before expiry tracking existed".
+     */
+    val expiresAtMillis: Long = 0L,
+    /**
+     * True when Supabase accepted the sign-up but returned NO access token because the project has
+     * "Confirm email" enabled. The player is NOT authenticated yet: the UI must tell them to check
+     * their inbox and must never claim they are signed in.
+     */
+    val requiresEmailConfirmation: Boolean = false,
+    /**
+     * True when a sign-up response contains an empty `identities` array - GoTrue's way of reporting
+     * "this email is already registered" without leaking account existence.
+     */
+    val alreadyRegistered: Boolean = false
+) {
+    val userId: String get() = user?.id.orEmpty()
+    val email: String get() = user?.email.orEmpty()
+
+    /** Only a session that carries an access token can authenticate cloud reads/writes. */
+    val isAuthenticated: Boolean get() = accessToken.isNotBlank()
+}
 
 @Serializable
 data class SupabaseAuthUser(

@@ -20,9 +20,19 @@ interface GameBackendPort {
     fun getUserEmail(): String
     fun clearSession()
 
+    /**
+     * Restores a persisted cloud session after an app restart. If the stored access token has
+     * expired but a refresh token exists, a silent token refresh is attempted so the player stays
+     * signed in. Never invents a session - on failure the caller must show "please sign in".
+     */
+    suspend fun restoreSession(): Result<SupabaseSession>
+
     suspend fun signUp(email: String, password: String): Result<SupabaseSession>
     suspend fun signIn(email: String, password: String): Result<SupabaseSession>
     suspend fun recoverPassword(email: String): Result<Unit>
+
+    /** Revokes the session server-side (best effort) and clears it locally. */
+    suspend fun signOut(): Result<Unit>
 
     suspend fun joinOrCreateQuickMatch(mode: String, skillTier: Int): Result<QuickMatchResponse>
     suspend fun createPrivateRoom(mode: String = "FRIEND_1V1"): Result<QuickMatchResponse>
@@ -47,6 +57,14 @@ interface GameBackendPort {
         accuracyPercent: Int,
         longestStreak: Int
     ): Result<OfflineSyncResponse>
+
+    /**
+     * Idempotently pushes locally unlocked achievements into `public.user_achievements`.
+     * Duplicate (user_id, achievement_id) pairs are ignored by PostgREST, and the existing RLS
+     * policy "Users manage own achievements" guarantees a player can only ever write rows for
+     * their own `auth.uid()`. Returns the number of achievement ids submitted.
+     */
+    suspend fun pushUnlockedAchievements(achievementIds: List<String>): Result<Int>
 
     suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>>
     suspend fun sendFriendRequest(receiverId: String): Result<Unit>

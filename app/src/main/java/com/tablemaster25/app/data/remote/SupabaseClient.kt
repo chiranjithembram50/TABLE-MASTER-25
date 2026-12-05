@@ -107,13 +107,39 @@ class SupabaseClient(
     fun getAccessToken(): String = sessionStore.getString("access_token", "")
     override fun getUserId(): String = sessionStore.getString("user_id", "")
     override fun getUserEmail(): String = sessionStore.getString("user_email", "")
-    override fun isSignedIn(): Boolean = getAccessToken().isNotBlank() && getUserId().isNotBlank()
+
+    /**
+     * A stored token that has passed its expiry is NOT a valid session. Legacy sessions saved
+     * before expiry tracking (expires_at == 0) are still accepted so existing installs keep
+     * working; they get refreshed on the next [restoreSession] call.
+     */
+    fun isSessionExpired(): Boolean {
+        val expiresAt = sessionStore.getLong("expires_at", 0L)
+        return expiresAt > 0L && System.currentTimeMillis() >= expiresAt - SESSION_EXPIRY_SAFETY_MS
+    }
+
+    override fun isSignedIn(): Boolean =
+        getAccessToken().isNotBlank() && getUserId().isNotBlank() && !isSessionExpired()
+
+    private fun currentSession(): SupabaseSession = SupabaseSession(
+        accessToken = getAccessToken(),
+        refreshToken = sessionStore.getString("refresh_token", ""),
+        expiresIn = 0L,
+        user = SupabaseAuthUser(id = getUserId(), email = getUserEmail()),
+        expiresAtMillis = sessionStore.getLong("expires_at", 0L)
+    )
 
     private fun saveSession(session: SupabaseSession) {
         sessionStore.putString("access_token", session.accessToken)
         sessionStore.putString("refresh_token", session.refreshToken)
         sessionStore.putString("user_id", session.user?.id.orEmpty())
         sessionStore.putString("user_email", session.user?.email.orEmpty())
+        val expiresAt = if (session.expiresIn > 0) {
+            System.currentTimeMillis() + session.expiresIn * 1000L
+        } else {
+            session.expiresAtMillis
+        }
+        sessionStore.putLong("expires_at", expiresAt)
     }
 
     override fun clearSession() {
@@ -124,6 +150,84 @@ class SupabaseClient(
         matchQuestionCache.clear()
         submittedAnswerKeys.clear()
         disconnectRealtime()
+    }
+
+    /**
+     * Session restoration used on app start and before any cloud call that found no live token.
+     * Refreshes an expired access token with the stored refresh token instead of silently
+     * reporting "not signed in".
+     */
+    override suspend fun restoreSession(): Result<SupabaseSession> = withContext(Dispatchers.IO) {
+        if (!isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Supabase backend is not configured."))
+        }
+        val token = getAccessToken()
+        val refreshToken = sessionStore.getString("refresh_token", "")
+        when {
+            isSignedIn() -> Result.success(currentSession())
+            refreshToken.isNotBlank() -> refreshSession(refreshToken)
+            token.isBlank() -> Result.failure(
+                IllegalStateException("No saved cloud session on this device. Please Sign In.")
+            )
+            else -> {
+                clearSession()
+                Result.failure(
+                    IllegalStateException("Saved cloud session is no longer valid. Please Sign In again.")
+                )
+            }
+        }
+    }
+
+    private suspend fun refreshSession(refreshToken: String): Result<SupabaseSession> {
+        val result = runCatching {
+            val body = buildJsonObject { put("refresh_token", refreshToken) }
+                .toString()
+                .toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$activeUrl/auth/v1/token?grant_type=refresh_token")
+                .addHeader("apikey", activeAnonKey)
+                .post(body)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
+                if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                val session = json.decodeFromString<SupabaseSession>(raw)
+                if (session.accessToken.isBlank()) error("Refresh response did not contain an access token.")
+                saveSession(session)
+                session
+            }
+        }
+        if (result.isFailure) {
+            // The refresh token is dead - drop the local session so the UI asks for a fresh Sign In.
+            clearSession()
+        }
+        return result
+    }
+
+    override suspend fun signOut(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured) {
+            clearSession()
+            return@withContext Result.success(Unit)
+        }
+        // Best effort server-side revocation; local session is always cleared afterwards.
+        runCatching {
+            val token = getAccessToken()
+            if (token.isNotBlank()) {
+                val req = Request.Builder()
+                    .url("$activeUrl/auth/v1/logout")
+                    .addHeader("apikey", activeAnonKey)
+                    .addHeader("Authorization", "Bearer $token")
+                    .post("".toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
+                }
+            }
+        }
+        clearSession()
+        Result.success(Unit)
     }
 
     override suspend fun signUp(email: String, password: String): Result<SupabaseSession> = withContext(Dispatchers.IO) {
@@ -143,10 +247,25 @@ class SupabaseClient(
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 usageTracker.recordApiCall(raw.length.toLong(), isAuth = true)
-                if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
-                val session = json.decodeFromString<SupabaseSession>(raw)
-                if (session.accessToken.isNotBlank()) saveSession(session)
-                session
+                if (!resp.isSuccessful) {
+                    val errMsg = parseSupabaseError(raw, resp.code)
+                    recordTelemetryBestEffort("AUTH_FAIL", "signUp HTTP ${resp.code}")
+                    error(errMsg)
+                }
+                val decoded = json.decodeFromString<SupabaseSession>(raw)
+                // GoTrue answers a duplicate-email sign-up with an empty "identities" array and no
+                // access token; a confirmation-required sign-up returns identities but no token.
+                val identities = runCatching { json.parseToJsonElement(raw).jsonObject["identities"] }.getOrNull()
+                val alreadyRegistered = identities is JsonArray && identities.isEmpty() && decoded.accessToken.isBlank()
+                val requiresConfirmation = decoded.accessToken.isBlank() && !alreadyRegistered
+
+                if (decoded.accessToken.isNotBlank()) {
+                    saveSession(decoded)
+                }
+                decoded.copy(
+                    requiresEmailConfirmation = requiresConfirmation,
+                    alreadyRegistered = alreadyRegistered
+                )
             }
         }
     }
@@ -336,6 +455,48 @@ class SupabaseClient(
         put("p_longest_streak", longestStreak)
     })
 
+    override suspend fun pushUnlockedAchievements(achievementIds: List<String>): Result<Int> =
+        withContext(Dispatchers.IO) {
+            if (!isConfigured) {
+                return@withContext Result.failure(IllegalStateException("Supabase backend is not configured."))
+            }
+            val uid = getUserId()
+            val ids = achievementIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            if (uid.isBlank() || ids.isEmpty()) return@withContext Result.success(0)
+            if (!isSignedIn() && restoreSession().isFailure) {
+                return@withContext Result.failure(
+                    IllegalStateException("Sign in with configured Supabase backend first.")
+                )
+            }
+            runCatching {
+                val rows = JsonArray(
+                    ids.map { id ->
+                        buildJsonObject {
+                            put("user_id", uid)
+                            put("achievement_id", id)
+                        }
+                    }
+                )
+                val payload = rows.toString()
+                val resp = executeWithAuthRetry { token ->
+                    Request.Builder()
+                        .url("$activeUrl/rest/v1/user_achievements")
+                        .addHeader("apikey", activeAnonKey)
+                        .addHeader("Authorization", "Bearer $token")
+                        // Idempotent: re-syncing the same achievement is ignored, never duplicated.
+                        .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
+                        .post(payload.toRequestBody("application/json".toMediaType()))
+                        .build()
+                }
+                resp.use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    usageTracker.recordApiCall((payload.length + raw.length).toLong())
+                    if (!response.isSuccessful) error(parseSupabaseError(raw, response.code))
+                    ids.size
+                }
+            }
+        }
+
     override suspend fun searchPlayers(query: String): Result<List<FriendSearchDto>> =
         getRestList("/rest/v1/users?or=(player_code.ilike.*${query.trim()}*,email.ilike.*${query.trim()}*)&select=id,player_code,user_profiles(display_name,level,total_xp)&limit=15")
 
@@ -429,6 +590,7 @@ class SupabaseClient(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 reconnectAttempt = 0
                 _isRealtimeConnected.value = true
+                usageTracker.recordRealtimeConnectionOpened()
                 val joinMsg = buildJsonObject {
                     put("topic", "realtime:public:multiplayer_players:room_id=eq.$roomId")
                     put("event", "phx_join")
@@ -472,15 +634,23 @@ class SupabaseClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                _isRealtimeConnected.value = false
+                markRealtimeDisconnected()
                 scheduleReconnectIfStillInRoom()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                _isRealtimeConnected.value = false
+                markRealtimeDisconnected()
                 scheduleReconnectIfStillInRoom()
             }
         })
+    }
+
+    /** Keeps the "active Realtime connections" gauge honest without double-decrementing. */
+    private fun markRealtimeDisconnected() {
+        if (_isRealtimeConnected.value) {
+            usageTracker.recordRealtimeConnectionClosed()
+        }
+        _isRealtimeConnected.value = false
     }
 
     private fun scheduleReconnectIfStillInRoom() {
@@ -502,7 +672,7 @@ class SupabaseClient(
         heartbeatJob = null
         webSocket?.close(1000, "Resetting connection")
         webSocket = null
-        _isRealtimeConnected.value = false
+        markRealtimeDisconnected()
     }
 
     override fun disconnectRealtime() {
@@ -512,23 +682,46 @@ class SupabaseClient(
         closeSocketOnly()
     }
 
+    /**
+     * Executes a request and, if Supabase answers 401 (expired JWT), silently refreshes the token
+     * once and retries. This is what makes session restoration actually work after an app restart.
+     */
+    private suspend fun executeWithAuthRetry(build: (String) -> Request): Response {
+        val first = httpClient.newCall(build(getAccessToken())).execute()
+        if (first.code != 401) return first
+        if (sessionStore.getString("refresh_token", "").isBlank()) return first
+        first.close()
+        refreshSession(sessionStore.getString("refresh_token", ""))
+        return httpClient.newCall(build(getAccessToken())).execute()
+    }
+
     private suspend inline fun <reified T> callRpc(fnName: String, bodyObj: JsonObject): Result<T> =
         withContext(Dispatchers.IO) {
-            if (!isConfigured || !isSignedIn()) {
-                return@withContext Result.failure(IllegalStateException("Sign in with configured Supabase backend first."))
+            if (!isConfigured) {
+                return@withContext Result.failure(IllegalStateException("Supabase backend is not configured."))
+            }
+            if (!isSignedIn()) {
+                // An expired-but-refreshable session must not look like "never signed in".
+                if (restoreSession().isFailure) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Sign in with configured Supabase backend first.")
+                    )
+                }
             }
             runCatching {
                 val payload = bodyObj.toString()
-                val req = Request.Builder()
-                    .url("$activeUrl/rest/v1/rpc/$fnName")
-                    .addHeader("apikey", activeAnonKey)
-                    .addHeader("Authorization", "Bearer ${getAccessToken()}")
-                    .post(payload.toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
+                val resp = executeWithAuthRetry { token ->
+                    Request.Builder()
+                        .url("$activeUrl/rest/v1/rpc/$fnName")
+                        .addHeader("apikey", activeAnonKey)
+                        .addHeader("Authorization", "Bearer $token")
+                        .post(payload.toRequestBody("application/json".toMediaType()))
+                        .build()
+                }
+                resp.use { response ->
+                    val raw = response.body?.string().orEmpty()
                     usageTracker.recordApiCall((payload.length + raw.length).toLong())
-                    if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                    if (!response.isSuccessful) error(parseSupabaseError(raw, response.code))
                     if (T::class == JsonObject::class && raw.isBlank()) {
                         @Suppress("UNCHECKED_CAST")
                         return@runCatching buildJsonObject {} as T
@@ -544,17 +737,19 @@ class SupabaseClient(
                 return@withContext Result.failure(IllegalStateException("Supabase backend is not configured."))
             }
             runCatching {
-                val builder = Request.Builder()
-                    .url("$activeUrl$pathAndQuery")
-                    .addHeader("apikey", activeAnonKey)
-                val token = getAccessToken()
-                if (token.isNotBlank()) {
-                    builder.addHeader("Authorization", "Bearer $token")
+                val resp = executeWithAuthRetry { token ->
+                    val builder = Request.Builder()
+                        .url("$activeUrl$pathAndQuery")
+                        .addHeader("apikey", activeAnonKey)
+                    if (token.isNotBlank()) {
+                        builder.addHeader("Authorization", "Bearer $token")
+                    }
+                    builder.build()
                 }
-                httpClient.newCall(builder.build()).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
+                resp.use { response ->
+                    val raw = response.body?.string().orEmpty()
                     usageTracker.recordApiCall(raw.length.toLong())
-                    if (!resp.isSuccessful) error(parseSupabaseError(raw, resp.code))
+                    if (!response.isSuccessful) error(parseSupabaseError(raw, response.code))
                     json.decodeFromString<List<T>>(raw)
                 }
             }
@@ -574,5 +769,8 @@ class SupabaseClient(
         const val LEADERBOARD_CACHE_TTL_MS = 60_000L
         const val TOURNAMENT_CACHE_TTL_MS = 300_000L
         const val FRIEND_REQ_CACHE_TTL_MS = 15_000L
+
+        /** Treat a token as expired 30s early so in-flight requests never carry a dead JWT. */
+        const val SESSION_EXPIRY_SAFETY_MS = 30_000L
     }
 }

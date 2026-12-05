@@ -5,10 +5,12 @@ on:
     branches:
       - main
       - develop
+      - 'arena/**'
   pull_request:
     branches:
       - main
       - develop
+      - 'arena/**'
   workflow_dispatch:
 
 jobs:

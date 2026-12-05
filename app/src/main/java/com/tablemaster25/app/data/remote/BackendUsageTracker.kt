@@ -12,6 +12,8 @@ data class BackendUsageSnapshot(
     val apiCallsCount: Long = 0L,
     val authCallsCount: Long = 0L,
     val realtimeMessagesCount: Long = 0L,
+    val realtimeConnectionsOpened: Long = 0L,
+    val activeRealtimeConnections: Long = 0L,
     val cacheHitsCount: Long = 0L,
     val warningMessage: String? = null
 )
@@ -60,6 +62,24 @@ class BackendUsageTracker(
         refresh()
     }
 
+    /** Counts one Realtime WebSocket being opened (Supabase bills concurrent connections). */
+    @Synchronized
+    fun recordRealtimeConnectionOpened() {
+        ensureCurrentMonth()
+        store.putLong(KEY_RT_CONNECTIONS, store.getLong(KEY_RT_CONNECTIONS, 0L) + 1L)
+        store.putLong(KEY_RT_ACTIVE, store.getLong(KEY_RT_ACTIVE, 0L) + 1L)
+        refresh()
+    }
+
+    /** Counts one Realtime WebSocket being closed; never goes below zero. */
+    @Synchronized
+    fun recordRealtimeConnectionClosed() {
+        ensureCurrentMonth()
+        val active = (store.getLong(KEY_RT_ACTIVE, 0L) - 1L).coerceAtLeast(0L)
+        store.putLong(KEY_RT_ACTIVE, active)
+        refresh()
+    }
+
     @Synchronized
     fun recordCacheHit() {
         ensureCurrentMonth()
@@ -75,6 +95,8 @@ class BackendUsageTracker(
         store.putLong(KEY_API_CALLS, 0L)
         store.putLong(KEY_AUTH_CALLS, 0L)
         store.putLong(KEY_RT_MSGS, 0L)
+        store.putLong(KEY_RT_CONNECTIONS, 0L)
+        store.putLong(KEY_RT_ACTIVE, 0L)
         store.putLong(KEY_CACHE_HITS, 0L)
         refresh()
     }
@@ -96,6 +118,8 @@ class BackendUsageTracker(
         val apiCalls = store.getLong(KEY_API_CALLS, 0L)
         val authCalls = store.getLong(KEY_AUTH_CALLS, 0L)
         val rtMsgs = store.getLong(KEY_RT_MSGS, 0L)
+        val rtConnections = store.getLong(KEY_RT_CONNECTIONS, 0L)
+        val rtActive = store.getLong(KEY_RT_ACTIVE, 0L)
         val cacheHits = store.getLong(KEY_CACHE_HITS, 0L)
 
         val egressMb = egress / (1024.0 * 1024.0)
@@ -113,6 +137,8 @@ class BackendUsageTracker(
             apiCallsCount = apiCalls,
             authCallsCount = authCalls,
             realtimeMessagesCount = rtMsgs,
+            realtimeConnectionsOpened = rtConnections,
+            activeRealtimeConnections = rtActive,
             cacheHitsCount = cacheHits,
             warningMessage = warning
         )
@@ -124,6 +150,8 @@ class BackendUsageTracker(
         private const val KEY_API_CALLS = "api_calls"
         private const val KEY_AUTH_CALLS = "auth_calls"
         private const val KEY_RT_MSGS = "rt_msgs"
+        private const val KEY_RT_CONNECTIONS = "rt_connections_opened"
+        private const val KEY_RT_ACTIVE = "rt_connections_active"
         private const val KEY_CACHE_HITS = "cache_hits"
     }
 }
