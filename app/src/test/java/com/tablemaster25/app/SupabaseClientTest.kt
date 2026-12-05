@@ -88,6 +88,8 @@ class SupabaseClientTest {
         assertEquals(root, SupabaseEndpoints.normalizeProjectUrl(root + "/auth/v1"))
         assertEquals(root, SupabaseEndpoints.normalizeProjectUrl(root + "/storage/v1"))
         assertEquals(root, SupabaseEndpoints.normalizeProjectUrl("  " + root + "  "))
+        assertEquals(root, SupabaseEndpoints.normalizeProjectUrl(root + "/rest/v1?apikey=eyJhbGciOi.tail.sig"))
+        assertEquals(root, SupabaseEndpoints.normalizeProjectUrl(root + "?apikey=xxx"))
     }
 
     @Test

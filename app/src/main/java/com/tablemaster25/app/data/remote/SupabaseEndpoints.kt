@@ -18,7 +18,8 @@ object SupabaseEndpoints {
 
     /** `https://ref.supabase.co/rest/v1/` → `https://ref.supabase.co` (also strips trailing slashes). */
     fun normalizeProjectUrl(raw: String): String {
-        var url = raw.trim().trimEnd('/')
+        // Project root only: drop any query string / fragment, trailing slashes and known API path suffixes.
+        var url = raw.trim().substringBefore('?').substringBefore('#').trimEnd('/')
         var changed = true
         while (changed && url.isNotEmpty()) {
             changed = false

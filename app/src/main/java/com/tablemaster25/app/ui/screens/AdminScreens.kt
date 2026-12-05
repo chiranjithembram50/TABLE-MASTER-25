@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -123,8 +124,8 @@ fun AdminDashboardScreen(
                 val tiles = listOf(
                     AdminTile("Database Monitoring", "15 live backend & provider metrics", Icons.Default.Dns, listOf(Color(0xFF0E7490), Color(0xFF22D3EE)), AppRoute.AdminMonitoring.route),
                     AdminTile("User Management", "Accounts: search, grant or revoke admin", Icons.Default.People, listOf(Color(0xFF9F1239), Color(0xFFFB7185)), AppRoute.AdminUsers.route),
-                    AdminTile("Player Management", "Player profiles: level, XP, activity", Icons.Default.SportsEsports, listOf(Color(0xFF0F766E), Color(0xFF34D399)), AppRoute.AdminPlayers.route),
-                    AdminTile("Game Management", "Per-table accuracy & recent matches", Icons.Default.Assessment, listOf(Color(0xFF7C3AED), Color(0xFFA78BFA)), AppRoute.AdminGames.route),
+                    AdminTile("Player Management", "Player profiles: level, XP, activity", Icons.Default.Face, listOf(Color(0xFF0F766E), Color(0xFF34D399)), AppRoute.AdminPlayers.route),
+                    AdminTile("Game Management", "Per-table accuracy & recent matches", Icons.Default.SportsEsports, listOf(Color(0xFF7C3AED), Color(0xFFA78BFA)), AppRoute.AdminGames.route),
                     AdminTile("Admin Reports", "Generate & share backend report", Icons.Default.Assessment, listOf(Color(0xFFB45309), Color(0xFFFBBF24)), AppRoute.AdminReports.route),
                     AdminTile("Admin Settings", "Backend status & emergency override", Icons.Default.AdminPanelSettings, listOf(Color(0xFF334155), Color(0xFF64748B)), AppRoute.AdminSettings.route)
                 )

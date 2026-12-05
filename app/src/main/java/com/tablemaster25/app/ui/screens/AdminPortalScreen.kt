@@ -18,6 +18,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tablemaster25.app.data.remote.BackendDiagnostics
 import com.tablemaster25.app.ui.AppViewModel
 import com.tablemaster25.app.ui.AuthState
 import com.tablemaster25.app.ui.AuthStatus
@@ -189,8 +190,15 @@ fun AdminPortalScreen(
                             connectionStatus = "Testing…"
                             connectionStatus = vm.repo.backend.backendHealthCheck()
                                 .fold(
-                                    onSuccess = { "Auth service reachable: ${it.take(120)}" },
-                                    onFailure = { "Auth service NOT reachable: ${it.message ?: "unknown error"}" }
+                                    onSuccess = { "Auth service reachable (GET /auth/v1/health -> 200): ${it.take(120)}" },
+                                    onFailure = { err ->
+                                        // Scrubbed diagnostics line (method + endpoint path + HTTP code + message); never the raw exception text.
+                                        val last = BackendDiagnostics.recent.value.lastOrNull()
+                                        "Auth service NOT reachable: " + (
+                                            last?.let { "${it.method} ${it.endpoint} -> HTTP ${it.httpCode}: ${it.message}" }
+                                                ?: err.javaClass.simpleName
+                                            )
+                                    }
                                 )
                         }
                     }) { Text("Test connection (GET /auth/v1/health)") }

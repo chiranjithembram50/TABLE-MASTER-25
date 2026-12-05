@@ -45,7 +45,7 @@ fun projectRoot(raw: String): String {
         if (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") {
             logger.warn("WARNING: SUPABASE_URL contained a path ('${uri.rawPath}'); using the project root '$root' instead. Please fix the secret to the plain project URL.")
         }
-        if (!uri.rawQueryQuery.isNullOrEmpty()) {
+        if (!uri.rawQuery.isNullOrEmpty()) {
             logger.warn("WARNING: SUPABASE_URL contained a query string; ignored.")
         }
         root
