@@ -143,12 +143,18 @@ class SessionRestoreTest {
     }
 
     @Test
-    fun normalUserPathHasNoApiToChangeTheBackendEndpoint() {
-        // The only endpoint-changing API requires an explicit admin override store write;
-        // nothing in the player-facing settings can reach it. Sanity-check the defaults.
-        assertFalse(client.usesAdminBackendOverride)
+    fun endpointIsFixedUnlessAnAdminOverrideWasStored() {
+        // setUp() stored an override (to point the client at the mock server): it is reported as such…
+        assertTrue("hasStoredAdminBackendOverride", client.hasStoredAdminBackendOverride())
+        assertTrue("usesAdminBackendOverride", client.usesAdminBackendOverride)
+        assertEquals(server.url("/").toString().trimEnd('/'), client.activeUrl)
+        // …and once cleared, the client falls back to the build-time configuration only.
         client.clearAdminBackendOverride()
-        assertFalse(client.hasStoredAdminBackendOverride())
-        assertFalse(client.usesAdminBackendOverride)
+        assertFalse("hasStoredAdminBackendOverride", client.hasStoredAdminBackendOverride())
+        assertFalse("usesAdminBackendOverride", client.usesAdminBackendOverride)
+        assertEquals(
+            com.tablemaster25.app.BuildConfig.SUPABASE_URL.trim().trimEnd('/'),
+            client.activeUrl
+        )
     }
 }
