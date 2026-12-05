@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Antenna -->
+    <path
+        android:fillColor="#FFD166"
+        android:pathData="M52,22h4v10h-4z" />
+    <path
+        android:fillColor="#FF6B6B"
+        android:pathData="M54,17m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
+    <!-- Robot Head -->
+    <path
+        android:fillColor="#4CC9F0"
+        android:pathData="M32,34 C32,30 35,28 39,28 L69,28 C73,28 76,30 76,34 L76,66 C76,71 72,74 67,74 L41,74 C36,74 32,71 32,66 Z" />
+    <!-- Ears -->
+    <path
+        android:fillColor="#7209B7"
+        android:pathData="M26,44h6v14h-6z" />
+    <path
+        android:fillColor="#7209B7"
+        android:pathData="M76,44h6v14h-6z" />
+    <!-- Visor -->
+    <path
+        android:fillColor="#0D132B"
+        android:pathData="M38,38 C38,36 40,35 42,35 L66,35 C68,35 70,36 70,38 L70,56 C70,58 68,59 66,59 L42,59 C40,59 38,58 38,56 Z" />
+    <!-- Eyes -->
+    <path
+        android:fillColor="#06D6A0"
+        android:pathData="M45,45m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+    <path
+        android:fillColor="#06D6A0"
+        android:pathData="M63,45m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+    <!-- Smile / 25 Badge -->
+    <path
+        android:fillColor="#FFD166"
+        android:pathData="M46,64 L62,64 C62,68 58,70 54,70 C50,70 46,68 46,64 Z" />
+    <!-- Body Hint -->
+    <path
+        android:fillColor="#4361EE"
+        android:pathData="M38,76 L70,76 C73,76 75,78 75,82 L75,88 L33,88 L33,82 C33,78 35,76 38,76 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M49,80 L59,84 L49,88 Z" />
+</vector>

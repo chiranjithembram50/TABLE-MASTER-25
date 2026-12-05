@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TABLE MASTER 25</string>
+    <string name="app_tagline">खेलो • सोचो • हल करो • अनलॉक करो • मास्टर बनो</string>
+    <string name="welcome_mathy">नमस्ते! मैं मैथी हूँ, आपका पहाड़ा सीखने का साथी!</string>
+
+    <!-- Dashboard Sections -->
+    <string name="section_learn_tables">पहाड़े सीखें</string>
+    <string name="section_daily_mission">दैनिक मिशन</string>
+    <string name="section_play_games">गेम खेलें</string>
+    <string name="section_phone_unlock">फ़ोन अनलॉक चैलेंज</string>
+    <string name="section_online_competition">ऑनलाइन प्रतियोगिता</string>
+    <string name="section_friends_challenge">दोस्तों की चुनौती</string>
+    <string name="section_leaderboard">लीडरबोर्ड</string>
+    <string name="section_my_progress">मेरी प्रगति</string>
+    <string name="section_achievements">उपलब्धियाँ</string>
+    <string name="section_profile_settings">प्रोफ़ाइल और सेटिंग्स</string>
+
+    <!-- Common Actions -->
+    <string name="action_start">शुरू करें</string>
+    <string name="action_continue">जारी रखें</string>
+    <string name="action_retry">पुनः प्रयास करें</string>
+    <string name="action_back">वापस</string>
+    <string name="action_save">सहेजें</string>
+    <string name="action_cancel">रद्द करें</string>
+    <string name="action_emergency_override">आपातकालीन अनलॉक</string>
+
+    <!-- Stats -->
+    <string name="label_level">लेवल</string>
+    <string name="label_xp">XP</string>
+    <string name="label_coins">कॉइन्स</string>
+    <string name="label_diamonds">डायमंड्स</string>
+    <string name="label_streak">स्ट्रीक</string>
+    <string name="label_accuracy">सटीकता</string>
+    <string name="label_tables_mastered">मास्टर पहाड़े</string>
+
+    <!-- Languages -->
+    <string name="lang_english">English</string>
+    <string name="lang_bengali">বাংলা (Bengali)</string>
+    <string name="lang_hindi">हिन्दी (Hindi)</string>
+</resources>

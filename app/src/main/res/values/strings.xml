@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TABLE MASTER 25</string>
+    <string name="app_tagline">PLAY • THINK • SOLVE • UNLOCK • MASTER</string>
+    <string name="welcome_mathy">Hi! I am MATHY, your multiplication buddy!</string>
+
+    <!-- Dashboard Sections -->
+    <string name="section_learn_tables">Learn Tables</string>
+    <string name="section_daily_mission">Daily Mission</string>
+    <string name="section_play_games">Play Games</string>
+    <string name="section_phone_unlock">Phone Unlock Challenge</string>
+    <string name="section_online_competition">Online Competition</string>
+    <string name="section_friends_challenge">Friends Challenge</string>
+    <string name="section_leaderboard">Leaderboard</string>
+    <string name="section_my_progress">My Progress</string>
+    <string name="section_achievements">Achievements</string>
+    <string name="section_profile_settings">Profile &amp; Settings</string>
+
+    <!-- Common Actions -->
+    <string name="action_start">Start</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_back">Back</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_emergency_override">Emergency Override</string>
+
+    <!-- Stats -->
+    <string name="label_level">Level</string>
+    <string name="label_xp">XP</string>
+    <string name="label_coins">Coins</string>
+    <string name="label_diamonds">Diamonds</string>
+    <string name="label_streak">Streak</string>
+    <string name="label_accuracy">Accuracy</string>
+    <string name="label_tables_mastered">Tables Mastered</string>
+
+    <!-- Languages -->
+    <string name="lang_english">English</string>
+    <string name="lang_bengali">বাংলা (Bengali)</string>
+    <string name="lang_hindi">हिन्दी (Hindi)</string>
+</resources>

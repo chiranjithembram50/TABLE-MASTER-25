@@ -1,0 +1,122 @@
+name: Android Debug & CI Build
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Test & Build TABLE MASTER 25 APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK & Accept Licenses
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Run Unit Tests
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: ./gradlew testDebugUnitTest --stacktrace --console=plain
+
+      - name: Build Debug APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: ./gradlew assembleDebug --stacktrace --console=plain
+
+      - name: Validate Debug APK
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::Debug APK missing at $APK"
+            exit 1
+          fi
+          unzip -t "$APK" > /dev/null
+          AAPT2="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/aapt2"
+          if [ -x "$AAPT2" ]; then
+            "$AAPT2" dump badging "$APK" | head -n 20
+          fi
+          mkdir -p apk-output
+          cp "$APK" apk-output/app-debug.apk
+          cp "$APK" apk-output/TABLE-MASTER-25-debug.apk
+          ls -lh apk-output/
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TABLE-MASTER-25-Debug-APK
+          path: apk-output/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build Signed Release APK (if signing secrets configured)
+        if: github.event_name != 'pull_request' && secrets.KEYSTORE_BASE64 != ''
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > release-keystore.jks
+          export KEYSTORE_PATH="$(pwd)/release-keystore.jks"
+          ./gradlew assembleRelease --stacktrace --console=plain
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose "$RELEASE_APK"
+          mkdir -p release-output
+          cp "$RELEASE_APK" release-output/app-release.apk
+          rm -f release-keystore.jks
+
+      - name: Upload Release APK Artifact (if built)
+        if: github.event_name != 'pull_request' && secrets.KEYSTORE_BASE64 != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: TABLE-MASTER-25-Release-APK
+          path: release-output/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Build Summary
+        if: always()
+        run: |
+          echo "### TABLE MASTER 25 — CI Build Summary" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f apk-output/app-debug.apk ]; then
+            echo "- Debug APK: **Built & Verified** (\`app-debug.apk\`)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Debug APK: **Failed**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f release-output/app-release.apk ]; then
+            echo "- Release APK: **Signed & Verified** (\`app-release.apk\`)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Release APK: *Skipped (add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD secrets or run android-release.yml)*" >> "$GITHUB_STEP_SUMMARY"
+          fi

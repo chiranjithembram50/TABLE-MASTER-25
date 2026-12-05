@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TABLE MASTER 25</string>
+    <string name="app_tagline">খেলো • ভাবো • সমাধান করো • আনলক করো • মাস্টার হও</string>
+    <string name="welcome_mathy">হ্যালো! আমি ম্যাথি, তোমার নামতা শেখার বন্ধু!</string>
+
+    <!-- Dashboard Sections -->
+    <string name="section_learn_tables">নামতা শিখুন</string>
+    <string name="section_daily_mission">দৈনিক মিশন</string>
+    <string name="section_play_games">গেম খেলুন</string>
+    <string name="section_phone_unlock">ফোন আনলক চ্যালেঞ্জ</string>
+    <string name="section_online_competition">অনলাইন প্রতিযোগিতা</string>
+    <string name="section_friends_challenge">বন্ধুদের চ্যালেঞ্জ</string>
+    <string name="section_leaderboard">লিডারবোর্ড</string>
+    <string name="section_my_progress">আমার অগ্রগতি</string>
+    <string name="section_achievements">অর্জনসমূহ</string>
+    <string name="section_profile_settings">প্রোফাইল ও সেটিংস</string>
+
+    <!-- Common Actions -->
+    <string name="action_start">শুরু করুন</string>
+    <string name="action_continue">চালিয়ে যান</string>
+    <string name="action_retry">আবার চেষ্টা করুন</string>
+    <string name="action_back">ফিরে যান</string>
+    <string name="action_save">সংরক্ষণ</string>
+    <string name="action_cancel">বাতিল</string>
+    <string name="action_emergency_override">জরুরি আনলক</string>
+
+    <!-- Stats -->
+    <string name="label_level">লেভেল</string>
+    <string name="label_xp">XP</string>
+    <string name="label_coins">কয়েন</string>
+    <string name="label_diamonds">ডায়মন্ড</string>
+    <string name="label_streak">ধারাবাহিকতা</string>
+    <string name="label_accuracy">সঠিকতা</string>
+    <string name="label_tables_mastered">আয়ত্ত নামতা</string>
+
+    <!-- Languages -->
+    <string name="lang_english">English</string>
+    <string name="lang_bengali">বাংলা (Bengali)</string>
+    <string name="lang_hindi">हिन्दी (Hindi)</string>
+</resources>
