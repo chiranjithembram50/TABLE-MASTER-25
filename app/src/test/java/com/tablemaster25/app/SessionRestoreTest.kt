@@ -52,9 +52,9 @@ class SessionRestoreTest {
     @Test
     fun noPersistedSessionMeansSignedOutAndNoNetworkCall() = runBlocking {
         val result = client.restoreSession()
-        assertEquals(SessionRestoreResult.NoSession, result)
-        assertFalse(client.isSignedIn())
-        assertEquals(0, server.requestCount)
+        assertEquals("restore result", SessionRestoreResult.NoSession, result)
+        assertFalse("isSignedIn", client.isSignedIn())
+        assertEquals("network calls", 0, server.requestCount)
     }
 
     @Test

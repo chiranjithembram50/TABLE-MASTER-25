@@ -52,22 +52,18 @@ def test_failures():
         except OSError:
             continue
         suite = re.search(r'<testsuite name="([^"]+)" tests="(\d+)" skipped="(\d+)" failures="(\d+)" errors="(\d+)"', content)
-        if suite:
+        if suite and (suite.group(4) != "0" or suite.group(5) != "0"):
             found.append(
                 f"{suite.group(1)}: tests={suite.group(2)} failures={suite.group(4)} errors={suite.group(5)}"
             )
-        for case in re.finditer(r'<testcase name="([^"]+)" classname="([^"]+)"[^>]*>(.*?)</testcase>', content, re.S):
-            body = case.group(3)
-            failure = re.search(r'<(failure|error) message="([^"]*)"', body)
-            if failure:
-                msg = html.unescape(failure.group(2))
-                first_trace = ""
-                trace = re.search(r"(?:at|Caused by)[^\n]*", html.unescape(body))
-                if trace:
-                    first_trace = trace.group(0)[:MAX_LINE]
-                found.append(f"FAILED {case.group(2)}.{case.group(1)}: {msg[:MAX_LINE]} {first_trace}".strip())
-                if len(found) >= MAX_ITEMS:
-                    return found
+        # Raw <failure>/<error> elements (opening tag + first part of the stack) for exact diagnosis.
+        for m in re.finditer(r'<(failure|error)\b[^>]*?(?:/>|>.*?</\1>)', content, re.S):
+            names = re.findall(r'<testcase name="([^"]+)"', content[: m.start()])
+            case = names[-1] if names else "?"
+            raw = re.sub(r"\s+", " ", m.group(0))[:900]
+            found.append(f"{case}: {raw}")
+            if len(found) >= MAX_ITEMS:
+                return found
     return found
 
 
