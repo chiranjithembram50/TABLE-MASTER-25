@@ -1,7 +1,7 @@
 package com.tablemaster25.app
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
+import com.tablemaster25.app.data.remote.BackendUsageTracker
+import com.tablemaster25.app.data.remote.InMemoryKeyValueStore
 import com.tablemaster25.app.data.remote.SupabaseClient
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -10,10 +10,7 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 
-@RunWith(RobolectricTestRunner::class)
 class SupabaseClientTest {
 
     private lateinit var server: MockWebServer
@@ -23,8 +20,10 @@ class SupabaseClientTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        client = SupabaseClient(ctx)
+        client = SupabaseClient(
+            sessionStore = InMemoryKeyValueStore(),
+            usageTracker = BackendUsageTracker(InMemoryKeyValueStore())
+        )
         client.clearSession()
         client.updateRuntimeConfig(server.url("/").toString().trimEnd('/'), "test-anon-key")
     }

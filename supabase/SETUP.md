@@ -16,6 +16,10 @@ In your Supabase Dashboard → **SQL Editor**, run the files in order:
 1. `supabase/migrations/001_initial_schema.sql`
 2. `supabase/migrations/002_rls_and_functions.sql`
 3. `supabase/migrations/003_seed_data.sql`
+4. `supabase/migrations/004_scalability_optimization.sql`
+
+## 2b. Optional Live Load Test
+Run `python supabase/loadtest/supabase_load_test.py` against your live Supabase URL & Anon Key to benchmark latency, concurrency, and egress on your own project.
 
 ## 3. Configure GitHub Secrets (for Automatic APK Builds)
 In GitHub Repository → **Settings → Secrets and variables → Actions**, add:
